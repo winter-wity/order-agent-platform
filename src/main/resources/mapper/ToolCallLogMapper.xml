@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.fitllm.orderagent.mapper.ToolCallLogMapper">
+
+    <insert id="insert" parameterType="com.fitllm.orderagent.domain.entity.ToolCallLog"
+            useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO ai_tool_call_log (
+            trace_id, merchant_id, user_question, route_type, tool_name,
+            tool_args, executed_sql, attempt_count, cache_hit,
+            input_tokens, output_tokens, total_tokens, estimated_cost_yuan,
+            success, latency_ms, error_message, create_time
+        ) VALUES (
+            #{traceId}, #{merchantId}, #{userQuestion}, #{routeType}, #{toolName},
+            #{toolArgs}, #{executedSql}, #{attemptCount}, #{cacheHit},
+            #{inputTokens}, #{outputTokens}, #{totalTokens}, #{estimatedCostYuan},
+            #{success}, #{latencyMs}, #{errorMessage}, #{createTime}
+        )
+    </insert>
+
+    <select id="selectRecentByMerchant" resultType="com.fitllm.orderagent.domain.entity.ToolCallLog">
+        SELECT id, trace_id, merchant_id, user_question, route_type, tool_name,
+               tool_args, executed_sql, attempt_count, cache_hit,
+               input_tokens, output_tokens, total_tokens, estimated_cost_yuan,
+               success, latency_ms, error_message, create_time
+        FROM ai_tool_call_log
+        WHERE merchant_id = #{merchantId}
+        ORDER BY id DESC
+        LIMIT #{limit}
+    </select>
+
+</mapper>

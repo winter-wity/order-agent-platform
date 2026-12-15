@@ -1,0 +1,48 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: order-agent-platform
+  profiles:
+    active: h2
+
+mybatis:
+  mapper-locations: classpath:mapper/*.xml
+  configuration:
+    map-underscore-to-camel-case: true
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+
+security:
+  auth:
+    # 生产/默认关闭演示账号与固定测试令牌；仅在 application-h2.yml 演示环境中开启
+    demo-auth-enabled: false
+
+eval:
+  endpoint:
+    # 生产/默认关闭跨商户评测 HTTP 入口；仅在隔离演示库（h2）且具备 evalAdmin 角色时允许执行
+    enabled: false
+
+cache:
+  stats:
+    max-entries: 1000
+
+ai:
+  conversation:
+    max-entries: 1000
+    ttl-ms: 1800000
+  llm:
+    enabled: false
+    base-url: https://api.deepseek.com/v1
+    api-key: ${AI_LLM_API_KEY:}
+    model-name: deepseek-chat
+    timeout-seconds: 30
+  sql-guard:
+    max-limit: 100
+    query-timeout-seconds: 3
+    max-retry-attempts: 3
+  budget:
+    # 请求级预算与按商户隔离的日 Token 配额守卫
+    max-tool-calls-per-request: 5
+    max-request-time-ms: 15000
+    max-daily-tokens-per-merchant: 50000

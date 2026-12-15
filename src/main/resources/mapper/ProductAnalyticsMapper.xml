@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.fitllm.orderagent.mapper.ProductAnalyticsMapper">
+
+    <resultMap id="quantityChange" type="com.fitllm.orderagent.domain.vo.ProductQuantityChange">
+        <constructor>
+            <arg column="product_id" javaType="_long"/>
+            <arg column="product_name" javaType="string"/>
+            <arg column="previous_quantity" javaType="_long"/>
+            <arg column="current_quantity" javaType="_long"/>
+            <arg column="decline_quantity" javaType="_long"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="statusCount" type="com.fitllm.orderagent.domain.vo.ProductStatusCount">
+        <constructor>
+            <arg column="product_id" javaType="_long"/>
+            <arg column="product_name" javaType="string"/>
+            <arg column="status" javaType="_int"/>
+            <arg column="order_count" javaType="_long"/>
+        </constructor>
+    </resultMap>
+
+    <!-- V4 加固：oms_order、oms_order_item、pms_product 三表统一强制 merchant_id 租户隔离 -->
+    <select id="selectLargestDeclines" resultMap="quantityChange">
+        WITH quantities AS (
+            SELECT i.product_id,
+                   SUM(CASE WHEN o.create_time &gt;= #{previousFrom} AND o.create_time &lt; #{previousTo}
+                            THEN i.product_quantity ELSE 0 END) AS previous_quantity,
+                   SUM(CASE WHEN o.create_time &gt;= #{currentFrom} AND o.create_time &lt; #{currentTo}
+                            THEN i.product_quantity ELSE 0 END) AS current_quantity
+            FROM oms_order o
+            JOIN oms_order_item i
+              ON i.order_id = o.id AND i.merchant_id = o.merchant_id
+            WHERE o.merchant_id = #{merchantId}
+              AND o.delete_status = 0
+              AND ((o.create_time &gt;= #{previousFrom} AND o.create_time &lt; #{previousTo})
+                OR (o.create_time &gt;= #{currentFrom} AND o.create_time &lt; #{currentTo}))
+            GROUP BY i.product_id
+        )
+        SELECT p.id AS product_id, p.name AS product_name, q.previous_quantity, q.current_quantity,
+               q.previous_quantity - q.current_quantity AS decline_quantity
+        FROM quantities q
+        JOIN pms_product p
+          ON p.id = q.product_id AND p.merchant_id = #{merchantId}
+        WHERE q.previous_quantity &gt; q.current_quantity
+        ORDER BY decline_quantity DESC, p.id ASC
+        LIMIT #{limit}
+    </select>
+
+    <select id="countOrdersByProductAndStatus" resultMap="statusCount">
+        SELECT p.id AS product_id, p.name AS product_name, o.status,
+               COUNT(DISTINCT o.id) AS order_count
+        FROM oms_order_item i
+        JOIN pms_product p
+          ON p.id = i.product_id AND p.merchant_id = i.merchant_id
+        JOIN oms_order o
+          ON o.id = i.order_id AND o.merchant_id = i.merchant_id
+        WHERE o.merchant_id = #{merchantId}
+          AND o.delete_status = 0
+          AND o.create_time &gt;= #{from} AND o.create_time &lt; #{to}
+          AND i.product_id IN
+        <foreach collection="productIds" item="productId" open="(" separator="," close=")">
+            #{productId}
+        </foreach>
+        GROUP BY p.id, p.name, o.status
+        ORDER BY p.id ASC, o.status ASC
+    </select>
+</mapper>

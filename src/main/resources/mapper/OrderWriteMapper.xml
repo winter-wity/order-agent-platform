@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.fitllm.orderagent.mapper.OrderWriteMapper">
+
+    <!-- 当前接口一次只下单一种商品。读取至多两行以识别不符合约定的历史订单。 -->
+    <select id="selectByIdempotencyKey" resultType="com.fitllm.orderagent.domain.vo.OrderReplay">
+        SELECT o.id AS order_id, o.order_sn, o.pay_amount, o.member_username, o.create_time,
+               i.product_id, i.product_quantity AS quantity
+        FROM oms_order o
+        LEFT JOIN oms_order_item i ON i.order_id = o.id AND i.merchant_id = o.merchant_id
+        WHERE o.merchant_id = #{merchantId}
+          AND o.idempotency_key = #{idempotencyKey}
+        LIMIT 2
+    </select>
+
+    <select id="selectProductForOrder" resultType="com.fitllm.orderagent.domain.vo.ProductSnapshot">
+        SELECT id, merchant_id, name, category_name, price, stock
+        FROM pms_product
+        WHERE merchant_id = #{merchantId}
+          AND id = #{productId}
+        LIMIT 1
+    </select>
+
+    <update id="deductStockAtomically">
+        UPDATE pms_product
+        SET stock = stock - #{quantity}
+        WHERE merchant_id = #{merchantId}
+          AND id = #{productId}
+          AND stock &gt;= #{quantity}
+    </update>
+
+    <insert id="insertOrder" parameterType="com.fitllm.orderagent.domain.entity.OmsOrder"
+            useGeneratedKeys="true" keyProperty="id" keyColumn="id">
+        INSERT INTO oms_order (
+            merchant_id, idempotency_key, order_sn, member_username,
+            total_amount, pay_amount, status, delete_status, create_time
+        ) VALUES (
+            #{merchantId}, #{idempotencyKey}, #{orderSn}, #{memberUsername},
+            #{totalAmount}, #{payAmount}, #{status}, 0, #{createTime}
+        )
+    </insert>
+
+    <insert id="insertOrderItem">
+        INSERT INTO oms_order_item (
+            order_id, merchant_id, product_id, product_name,
+            product_category, product_price, product_quantity
+        ) VALUES (
+            #{orderId}, #{merchantId}, #{productId}, #{productName},
+            #{productCategory}, #{productPrice}, #{productQuantity}
+        )
+    </insert>
+
+</mapper>

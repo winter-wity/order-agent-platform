@@ -1,0 +1,33 @@
+# H2 本地演示与自动化测试专用配置（隔离环境）
+spring:
+  datasource:
+    url: jdbc:h2:mem:order_agent;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  readonly-datasource:
+    url: jdbc:h2:mem:order_agent
+    driver-class-name: org.h2.Driver
+    username: nl2sql_reader
+    password: ro_pass
+  sql:
+    init:
+      mode: always
+      encoding: UTF-8
+      schema-locations: classpath:sql/schema-h2.sql
+      data-locations:
+        - classpath:sql/data-h2.sql
+        - classpath:sql/product-analytics-demo.sql
+  h2:
+    console:
+      # 安全加固：关闭无鉴权 H2 Web Console，避免绕过 /api/** 认证拦截器与只读账号防线
+      enabled: false
+
+# 演示登录、测试令牌与跨商户评测入口仅在 H2 隔离演示环境中显式开启
+security:
+  auth:
+    demo-auth-enabled: true
+
+eval:
+  endpoint:
+    enabled: true

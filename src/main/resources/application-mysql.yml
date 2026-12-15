@@ -1,0 +1,20 @@
+# 真实 MySQL 8.x 最小权限双数据源配置模板（严禁使用 root）
+# 使用步骤：
+# 1. 在本地 MySQL 中执行 src/main/resources/sql/init-mysql.sql（并创建最小权限账号 order_app 与 nl2sql_reader）
+# 2. 通过环境变量注入数据库密码（避免明文写死在代码库中）
+# 3. 在 application.yml 中把 spring.profiles.active 改为 mysql
+spring:
+  datasource:
+    url: jdbc:mysql://127.0.0.1:3306/order_agent?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    username: ${DB_APP_USERNAME:order_app}
+    password: ${DB_APP_PASSWORD:}
+  readonly-datasource:
+    # 问数专用只读账号：数据库层仅授予 3 张白名单业务表的 SELECT 权限
+    url: jdbc:mysql://127.0.0.1:3306/order_agent?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    username: ${DB_RO_USERNAME:nl2sql_reader}
+    password: ${DB_RO_PASSWORD:}
+  sql:
+    init:
+      mode: never
