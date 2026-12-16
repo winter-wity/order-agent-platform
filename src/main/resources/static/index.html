@@ -317,12 +317,12 @@
     turns.unshift({q, answer: d.answer || ''});
     turns.length = Math.min(8, turns.length);
     const info = document.getElementById('sessionInfo');
-    if (d.engineMode === 'SALES_ATTRIBUTION' && d.success) {
+    if (d.engineMode.endsWith('SALES_ATTRIBUTION') && d.success) {
       info.textContent = '已按月核对商品和品类数据';
       suggestions(['变化了多少？', '2026年11月销售额环比分析，包含已删除订单'], '继续问');
       return;
     }
-    if (d.engineMode === 'MONTH_COMPARISON') {
+    if (d.engineMode.endsWith('MONTH_COMPARISON') && d.success) {
       info.textContent = '按时间先后对比 · 可继续换月份';
       suggestions(['这两个月哪些商品贡献最大？', '换成2026年11月', '换成2026年12月'], '继续问');
       return;
@@ -478,7 +478,11 @@
       html += renderBarChart(d.tableRows);
     }
 
-    const attribution = d.engineMode === 'SALES_ATTRIBUTION';
+    if (d.planningAttempts?.length) {
+      html += '<ol>' + d.planningAttempts.map(p => '<li>模型选择 ' + escapeHtml(p.tool)
+        + ' · ' + escapeHtml(p.feedback) + '</li>').join('') + '</ol>';
+    }
+    const attribution = d.engineMode.endsWith('SALES_ATTRIBUTION');
     if (attribution) {
       if (d.success) html += '<div class="analysis-table">' + resultTable(d, d.metricFormula) + '</div>';
       html += '<details class="analysis-detail"><summary>查看 ' + d.attemptCount + ' 次查询记录与核对口径</summary><ol>';

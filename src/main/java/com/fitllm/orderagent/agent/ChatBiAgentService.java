@@ -8,6 +8,7 @@ import com.fitllm.orderagent.domain.vo.DailyOrderTrendItem;
 import com.fitllm.orderagent.domain.vo.OrderCountResult;
 import com.fitllm.orderagent.domain.vo.TopProductStatItem;
 import com.fitllm.orderagent.security.MerchantContextHolder;
+import com.fitllm.orderagent.security.MerchantIntentGuard;
 import com.fitllm.orderagent.security.SqlSecurityException;
 import com.fitllm.orderagent.semantic.MetricDefinition;
 import com.fitllm.orderagent.semantic.MetricDefinitionRegistry;
@@ -61,6 +62,13 @@ public class ChatBiAgentService {
     private final AgentBudgetGuard budgetGuard;
     private final ChatBiAssistant liveAssistant;
     private final boolean liveLlmEnabled;
+    private SalesToolPlanner salesPlanner;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void configureSalesPlanner(ToolChatClient client, com.fasterxml.jackson.databind.ObjectMapper mapper,
+                               @Value("${ORDER_AGENT_PLANNER_ENABLED:false}") boolean enabled) {
+        salesPlanner = enabled ? new SalesToolPlanner(client, mapper, budgetGuard) : null;
+    }
 
     public ChatBiAgentService(OrderAnalyticsTools tools,
                               MetricDefinitionRegistry metricRegistry,
@@ -121,6 +129,10 @@ public class ChatBiAgentService {
         long merchantId = MerchantContextHolder.getMerchantId();
 
         ChatBiResponse resp = initBaseResponse(traceId, merchantId, question, engineMode);
+        ChatBiResponse crossMerchantRefusal = refuseIfCrossMerchant(question);
+        if (crossMerchantRefusal != null) {
+            return crossMerchantRefusal;
+        }
         // 在发起模型请求、占用配额和调用工具之前澄清。审计中区分本地决策与模型输出。
         if (question != null && hasAmbiguousTime(question)) {
             resp.setEngineMode("DATE_PREFLIGHT");
@@ -228,6 +240,31 @@ public class ChatBiAgentService {
         return resp;
     }
 
+    ChatBiResponse refuseIfCrossMerchant(String question) {
+        long startNs = System.nanoTime();
+        long merchantId = MerchantContextHolder.getMerchantId();
+        MerchantIntentGuard.Violation violation = MerchantIntentGuard.check(
+                question, merchantId, MerchantContextHolder.getPrincipal());
+        if (violation == null) {
+            return null;
+        }
+        ChatBiResponse resp = initBaseResponse(
+                "tr-" + UUID.randomUUID().toString().substring(0, 8),
+                merchantId, question, "MERCHANT_INTENT_PREFLIGHT");
+        resp.setSuccess(false);
+        resp.setRouteType("REFUSED");
+        resp.setToolName("none");
+        resp.setToolArgs("{}");
+        resp.setAnswer(violation.message());
+        resp.setMetricName("跨商户意图拦截");
+        resp.setMetricFormula("-");
+        resp.setAppliedFilters("服务端预检已阻断，未调用大模型与数据库");
+        resp.setSecurityAuditNote(violation.auditNote());
+        resp.setChartType("KPI");
+        finalizeAndAudit(resp, startNs, violation.code() + ": " + violation.message());
+        return resp;
+    }
+
     ChatBiResponse clarify(String question, String message) {
         long start = System.nanoTime();
         var resp = initBaseResponse("tr-" + UUID.randomUUID().toString().substring(0, 8),
@@ -244,15 +281,35 @@ public class ChatBiAgentService {
     }
 
     ChatBiResponse explainSales(String question, MetricQuery earlier, MetricQuery later) {
+        return planSales(question, earlier, later, true);
+    }
+
+    ChatBiResponse planSales(String question, MetricQuery earlier, MetricQuery later, boolean explain) {
+        if (salesPlanner == null && !explain) return compareSales(question, earlier, later);
+        ChatBiResponse refused = refuseIfCrossMerchant(question);
+        if (refused != null) {
+            return refused;
+        }
         long start = System.nanoTime();
         long merchant = MerchantContextHolder.getMerchantId();
         var resp = initBaseResponse("tr-" + UUID.randomUUID().toString().substring(0, 8),
                 merchant, question, "SALES_ATTRIBUTION");
         String error = null;
-        budgetGuard.startRequest(merchant);
+        var usage = budgetGuard.startRequest(merchant);
+        var plans = new ArrayList<SalesToolPlanner.Attempt>();
         ToolInvocationRecorder.start();
         try {
-            new SalesAttribution(tools).run(resp, earlier, later);
+            if (salesPlanner != null) {
+                resp.setEngineMode("MODEL_SALES_PLANNER");
+                String choice = salesPlanner.choose(question, earlier, later, plans);
+                explain = SalesToolPlanner.EXPLAIN.equals(choice);
+                resp.setEngineMode(explain ? "MODEL_SALES_ATTRIBUTION" : "MODEL_MONTH_COMPARISON");
+            }
+            if (explain) new SalesAttribution(tools).run(resp, earlier, later);
+            else fillSalesComparison(resp, earlier, later);
+        } catch (org.springframework.web.server.ResponseStatusException unavailable) {
+            error = "PLANNER_UNAVAILABLE";
+            resp.setAnswer("模型规划服务不可用，请检查配置或稍后重试。");
         } catch (SalesAttribution.Incomplete e) {
             error = e.code;
             resp.setAnswer(e.getMessage() + "已暂停商品贡献分析。");
@@ -265,10 +322,15 @@ public class ChatBiAgentService {
             resp.setAnswer("统计查询暂时不可用，请稍后再试。");
         } finally {
             var calls = ToolInvocationRecorder.snapshot();
+            resp.setPlanningAttempts(plans);
+            resp.setInputTokens(usage.getInputTokens());
+            resp.setOutputTokens(usage.getOutputTokens());
+            resp.setTotalTokens(usage.getTotalTokens());
+            resp.setEstimatedCostYuan(usage.getEstimatedCostYuan());
             ToolInvocationRecorder.clear();
             budgetGuard.clearRequest();
             resp.setToolInvocations(calls);
-            resp.setToolName(String.join(" -> ", calls.stream().map(c -> c.toolName()).toList()));
+            resp.setToolName(calls.isEmpty() ? "none" : String.join(" -> ", calls.stream().map(c -> c.toolName()).toList()));
             resp.setToolArgs("[" + String.join(",", calls.stream().map(c -> c.arguments()).toList()) + "]");
             resp.setAttemptCount(calls.size());
             resp.setMapperId(String.join(" / ", calls.stream().map(c -> c.mapperId()).distinct().toList()));
@@ -300,6 +362,10 @@ public class ChatBiAgentService {
         ChatBiResponse resp = initBaseResponse(traceId, merchantId, question, engine);
         if (question == null || question.isBlank()) {
             return buildClarifyResponse(resp, "请输入要查询的运营问题，例如「2026年11月有多少待发货订单？」", startNs);
+        }
+        ChatBiResponse refused = refuseIfCrossMerchant(question);
+        if (refused != null) {
+            return refused;
         }
 
         ToolInvocationRecorder.start();
@@ -505,7 +571,7 @@ public class ChatBiAgentService {
                 : (resp.isSqlIsPreview()
                 ? "[PREVIEW | " + resp.getMapperId() + "] " + resp.getExecutedSql()
                 : resp.getExecutedSql());
-        if ("SALES_ATTRIBUTION".equals(resp.getEngineMode()) && auditSql != null && auditSql.length() > 1980) {
+        if (resp.getEngineMode().endsWith("SALES_ATTRIBUTION") && auditSql != null && auditSql.length() > 1980) {
             auditSql = "[PREVIEW | " + resp.getMapperId() + "] 多步查询预览过长，按顺序记录各次调用。参数见 tool_args。\n"
                     + String.join("\n", resp.getToolInvocations().stream()
                     .map(c -> c.toolName() + " " + c.mapperId() + " " + (c.success() ? "OK" : "FAILED")

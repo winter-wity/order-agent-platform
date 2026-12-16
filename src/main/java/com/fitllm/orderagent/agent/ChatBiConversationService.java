@@ -43,7 +43,11 @@ public class ChatBiConversationService {
         String fragment = text.replaceFirst("^(?:那就|那么|那|再看|换成|改成|只看|再查)", "")
                 .replaceFirst("(?:呢|吧)$", "");
         boolean wantsAnalysis = SalesAnalysisRequest.matches(fragment);
-        if (conversationId == null) return wantsAnalysis ? analyze(question, fragment, null, null) : agent.ask(question);
+        if (conversationId == null) {
+            ChatBiResponse refused = agent.refuseIfCrossMerchant(question);
+            if (refused != null) return refused;
+            return wantsAnalysis ? analyze(question, fragment, null, null) : agent.ask(question);
+        }
         if (!conversationId.matches("[A-Za-z0-9_-]{1,64}")) {
             throw new IllegalArgumentException("conversationId 仅允许 1 至 64 位字母、数字、下划线或短横线");
         }
@@ -51,6 +55,8 @@ public class ChatBiConversationService {
                 MerchantContextHolder.getPrincipalUsername(), conversationId);
         if (!busy.add(key)) throw new ConflictException("本会话的上一个问题还在处理中，请稍后再试");
         try {
+            ChatBiResponse refused = agent.refuseIfCrossMerchant(question);
+            if (refused != null) return refused;
             History state = history.get(key);
             MetricQuery last = state == null ? null : state.last();
             if (wantsAnalysis) return analyze(question, fragment, state, key);
@@ -121,7 +127,7 @@ public class ChatBiConversationService {
         var plan = SalesAnalysisRequest.parse(fragment, state == null ? null : state.previous(),
                 state == null ? null : state.last());
         if (plan == null) return agent.clarify(question, SalesAnalysisRequest.GUIDE);
-        var response = agent.explainSales(question, plan.earlier(), plan.later());
+        var response = agent.planSales(question, plan.earlier(), plan.later(), !SalesAnalysisRequest.comparison(fragment));
         if (key != null && response.isSuccess()) {
             history.put(key, new History(plan.earlier(), plan.later()), ttlMs);
         }
@@ -146,6 +152,6 @@ public class ChatBiConversationService {
         if (question.contains("环比") && !earlier.start().plusMonths(1).equals(later.start())) {
             return agent.clarify(question, "环比需要连续两个月的数据。可改问“相差多少”。");
         }
-        return agent.compareSales(question, earlier, later);
+        return agent.planSales(question, earlier, later, false);
     }
 }

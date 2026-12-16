@@ -12,10 +12,16 @@ record SalesAnalysisRequest(MetricQuery earlier, MetricQuery later) {
     private static final Pattern WORDS = Pattern.compile(
             "为什么|为啥|原因|归因|贡献率?|拖累|拉动|导致|造成|哪些|哪个|最大|主要|帮我|一下|请|做个|分析|拆解|看看|"
             + "商品|产品|估算|销售额|变化|变动|减少|增加|下降|下滑|增长|上涨|降低|环比|相比|对比|比较|"
-            + "跟|和|与|比|较|的|了|是|有|怎么|会|多少|这两个月|这两个|这|从|到|看|按|出|报告");
+            + "跟|和|与|相差|比|较|的|了|是|有|怎么|会|多少|这两个月|这两个|这|从|到|看|按|出|报告");
+
+    static boolean comparison(String text) {
+        return text.contains("销售额") && text.contains("月")
+                && text.matches(".*(?:对比|比较|相差|环比|比.*多少|变化了多少).*")
+                && !REQUEST.matcher(text).find();
+    }
 
     static boolean matches(String text) {
-        return REQUEST.matcher(text).find() && (text.contains("销售额") || text.contains("原因")
+        return comparison(text) || REQUEST.matcher(text).find() && (text.contains("销售额") || text.contains("原因")
                 || text.contains("为什么") || text.contains("贡献") || text.contains("归因")
                 || text.contains("拖累") || text.contains("拉动") || text.contains("为啥")
                 || text.matches(".*(?:哪些商品|哪个商品|分析|拆解).*(?:下降|增长|变化).*"));

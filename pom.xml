@@ -25,6 +25,10 @@
     </properties>
 
     <dependencies>
+        <dependency>
+            <groupId>io.lettuce</groupId>
+            <artifactId>lettuce-core</artifactId>
+        </dependency>
         <!-- 1. Spring Web：REST API + 静态 ChatBI 前端页面 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

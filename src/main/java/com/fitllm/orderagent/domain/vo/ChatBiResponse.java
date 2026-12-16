@@ -54,6 +54,9 @@ public class ChatBiResponse {
     private List<String> columns;
     private List<ToolInvocationRecorder.ToolInvocationRecord> toolInvocations;
     private Object structuredResult;
+    private List<?> planningAttempts = List.of();
+    public List<?> getPlanningAttempts() { return planningAttempts; }
+    public void setPlanningAttempts(List<?> attempts) { planningAttempts = List.copyOf(attempts); }
 
     public String getTraceId() { return traceId; }
     public void setTraceId(String traceId) { this.traceId = traceId; }

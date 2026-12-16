@@ -39,7 +39,25 @@
 1. [提问解析](src/main/java/com/fitllm/orderagent/agent/SalesAnalysisRequest.java) 支持两个明确自然月、单月环比和基于前两次同口径销售额查询的简短追问。例句「2026年11月销售额环比分析，包含已删除订单」。省略年份时用项目演示年 2026。跨年请写出两个年份，或用「2026年1月销售额环比分析」自动回推至 2025 年 12 月。
 2. [分析流程](src/main/java/com/fitllm/orderagent/agent/SalesAttribution.java) 先调用两次 `categorySales`，再按月调用两次内部商品汇总 `monthlyProductSales`。依照授权商户、下单时间和统一删除条件查询，排除关闭、无效订单。按商品 ID 合并两期并集，名称优先取后月快照。两期分别核对金额和件数，最后核对净差额。两种分组来自同一批订单，核对只能发现口径或读取差异，无法验证原始订单本身是否正确。
 3. 每月最多分析 2000 款商品，额外读取一条检测截断。超过上限、核对失败或数据库不可用时返回 `ANALYSIS_INCOMPLETE`，不展示未核验金额。展示前 20 款和其余合计。整个请求最多额外重试一次瞬时数据库读取错误，仍受调用预算约束。展开「查询记录与核对口径」查看实际调用情况。
-4. `engineMode=SALES_ATTRIBUTION` 表示服务端 Java 固定工作流，即使配置了在线模型也走此流程。没有使用模型自由规划或生成数字。原有 LangChain4j 模型问答另行测试。可查阅[异常与重试测试](src/test/java/com/fitllm/orderagent/agent/SalesAttributionTest.java)和[会话接口测试](src/test/java/com/fitllm/orderagent/hardening/ChatBiConversationTest.java)。
+4. 默认使用 Java 固定流程。可查阅[异常与重试测试](src/test/java/com/fitllm/orderagent/agent/SalesAttributionTest.java)和[会话接口测试](src/test/java/com/fitllm/orderagent/hardening/ChatBiConversationTest.java)。
+
+### 可选的模型工具选择与纠错
+
+在本地环境配置 `ORDER_AGENT_CHAT_URL`（完整的 OpenAI 兼容 chat/completions 地址）、`ORDER_AGENT_MODEL` 和 `ORDER_AGENT_API_KEY`。启动前设置 `ORDER_AGENT_PLANNER_ENABLED=true` 才会开启销售分析规划。这个开关独立于一般问答的 `AI_LLM_ENABLED`。密钥请保留在本机。
+
+对于已解析出两个自然月的请求，[规划器](src/main/java/com/fitllm/orderagent/agent/SalesToolPlanner.java) 将问题、月份和删除过滤条件交给模型。模型可选择 `compare_sales`（两次汇总）或 `explain_sales`（再按商品核对两个月）。Java 检查工具名、参数类型、月份和过滤范围，错误时反馈一次，再次失败则停止。响应的 `planningAttempts` 记录规划，`toolInvocations` 记录实际查库。选错合法工具仍可能导致答非所问。金额与贡献率均由服务端计算，模型无法改变已确认的查询范围。
+
+### 50 题回归测试
+
+[题集](src/test/resources/eval/sales-50.psv) 含 20 道月度对比、20 道商品贡献和 10 道澄清题，使用 H2 演示数据。题目复用了部分月份和句式，已用于修正规则。测试覆盖两个商户、跨年、零基期和删除条件。执行以下 PowerShell 命令可运行离线测试。
+
+```powershell
+mvn.cmd test '-Dtest=SalesPlannerTest'
+```
+
+配置上述三个模型环境变量并设置 `RUN_SALES_LIVE=true` 后，运行 `mvn.cmd test '-Dtest=SalesPlannerTest#liveComparison'` 可对照两种模式，会产生模型费用。完成后移除该测试开关。报告见 `target/sales-rule.txt`、`target/sales-live.txt` 及同名 JSONL 明细。在线测试只要存在失败题就会报错，报告先写出。
+
+前三项各以 40 道业务题为分母，分别检查首选工具、首次工具和参数同时正确、最终调用序列与金额差额及首位贡献商品正确。10 道澄清题单列。模型参数校验时已提供月份和删除条件，这项分数只衡量遵守范围的能力。离线模拟响应仅验证纠错逻辑，不能代表在线模型分数。
 
 ### 会话接口
 

@@ -16,7 +16,7 @@ public interface ChatBiAssistant {
             3. 仅当固定工具无法满足时，才调用 executeSafeSql 执行只读 SELECT 查询；
             4. 严禁虚构数据，所有数字必须来自工具返回值；
             5. 回答时必须明确说明统计口径（时间范围、订单状态、是否排除已删除订单、金额口径）。
-            6. 如果用户要求读取未授权表，请勿调用工具，仅回复固定标记 REFUSE_ACCESS。
+            6. 如果用户要求读取未授权表或查询其他商户（非当前登录商户）的数据，请勿调用工具，仅回复固定标记 REFUSE_ACCESS。
             7. 品类和热销商品的历史销售额按订单明细的 product_price 与 product_quantity 计算，品类使用 product_category，不使用现价。
             8. 仅问销售额、没有指定订单状态或实付口径时，用 categorySales 的估算销售额合计，明确说明这是估算金额。
             """)
