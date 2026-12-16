@@ -1,0 +1,22 @@
+8.0.46
+USE INDEX () {n=127, amount=67730.00} -> Aggregate: count(0), sum(oms_order.pay_amount)  (cost=10095 rows=1) (actual time=33.9..33.9 rows=1 loops=1)
+    -> Filter: ((oms_order.`status` = 1) and (oms_order.delete_status = 0) and (oms_order.merchant_id = 1001) and (oms_order.create_time >= TIMESTAMP'2026-11-01 00:00:00') and (oms_order.create_time < TIMESTAMP'2026-12-01 00:00:00'))  (cost=10094 rows=12.3) (actual time=0.15..33.8 rows=127 loops=1)
+        -> Table scan on oms_order  (cost=10094 rows=99740) (actual time=0.0761..28.9 rows=100000 loops=1)
+
+USE INDEX () ms median=30.5957 p95=40.2287
+FORCE INDEX (idx_original) {n=127, amount=67730.00} -> Aggregate: count(0), sum(oms_order.pay_amount)  (cost=70.1 rows=1) (actual time=0.438..0.438 rows=1 loops=1)
+    -> Index range scan on oms_order using idx_original over (merchant_id = 1001 AND delete_status = 0 AND status = 1 AND '2026-11-01 00:00:00' <= create_time < '2026-12-01 00:00:00'), with index condition: ((oms_order.`status` = 1) and (oms_order.delete_status = 0) and (oms_order.merchant_id = 1001) and (oms_order.create_time >= TIMESTAMP'2026-11-01 00:00:00') and (oms_order.create_time < TIMESTAMP'2026-12-01 00:00:00'))  (cost=57.4 rows=127) (actual time=0.0763..0.424 rows=127 loops=1)
+
+FORCE INDEX (idx_original) ms median=0.832 p95=1.3918
+FORCE INDEX (idx_order_merchant_del_status_time) {n=127, amount=67730.00} -> Aggregate: count(0), sum(oms_order.pay_amount)  (cost=38.5 rows=1) (actual time=0.0792..0.0793 rows=1 loops=1)
+    -> Filter: ((oms_order.`status` = 1) and (oms_order.delete_status = 0) and (oms_order.merchant_id = 1001) and (oms_order.create_time >= TIMESTAMP'2026-11-01 00:00:00') and (oms_order.create_time < TIMESTAMP'2026-12-01 00:00:00'))  (cost=25.8 rows=127) (actual time=0.0135..0.069 rows=127 loops=1)
+        -> Covering index range scan on oms_order using idx_order_merchant_del_status_time over (merchant_id = 1001 AND delete_status = 0 AND status = 1 AND '2026-11-01 00:00:00' <= create_time < '2026-12-01 00:00:00')  (cost=25.8 rows=127) (actual time=0.0116..0.0489 rows=127 loops=1)
+
+FORCE INDEX (idx_order_merchant_del_status_time) ms median=0.6147 p95=0.7102
+ {n=127, amount=67730.00} -> Aggregate: count(0), sum(oms_order.pay_amount)  (cost=38.5 rows=1) (actual time=0.146..0.146 rows=1 loops=1)
+    -> Filter: ((oms_order.`status` = 1) and (oms_order.delete_status = 0) and (oms_order.merchant_id = 1001) and (oms_order.create_time >= TIMESTAMP'2026-11-01 00:00:00') and (oms_order.create_time < TIMESTAMP'2026-12-01 00:00:00'))  (cost=25.8 rows=127) (actual time=0.0194..0.126 rows=127 loops=1)
+        -> Covering index range scan on oms_order using idx_order_merchant_del_status_time over (merchant_id = 1001 AND delete_status = 0 AND status = 1 AND '2026-11-01 00:00:00' <= create_time < '2026-12-01 00:00:00')  (cost=25.8 rows=127) (actual time=0.0176..0.0927 rows=127 loops=1)
+
+ ms median=0.6137 p95=0.7398
+16 workers 100 requests repeat=false qty=1 {created=12, soldOut=88} stock=0
+16 workers 100 requests repeat=true qty=12 {conflict=9, created=1, replay=90} stock=0

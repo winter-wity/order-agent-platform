@@ -52,6 +52,24 @@ class OrderIntegrityTest {
     }
 
     @Test
+    void uniqueConflictRetainsItsCauseAndNeverDeductsStock() {
+        var mapper = org.mockito.Mockito.mock(com.fitllm.orderagent.mapper.OrderWriteMapper.class);
+        var product = new com.fitllm.orderagent.domain.vo.ProductSnapshot();
+        product.setPrice(BigDecimal.ONE);
+        org.mockito.Mockito.when(mapper.selectProductForOrder(1001L,101L)).thenReturn(product);
+        var service = new OrderWriteService(mapper, cache);
+        var command = new CreateOrderCommand("same-request",101L,1,"alice",null);
+        java.util.Map.of("uk_order_sn","订单编号冲突","uk_order_merchant_idempotency","幂等键冲突",
+                "other_constraint","订单唯一约束冲突").forEach((key,expected) -> {
+            org.mockito.Mockito.doThrow(new org.springframework.dao.DuplicateKeyException("duplicate " + key))
+                    .when(mapper).insertOrder(org.mockito.ArgumentMatchers.any());
+            var conflict = assertThrows(ConflictException.class, () -> service.createOrder(command));
+            assertTrue(conflict.getMessage().startsWith(expected));
+        });
+        org.mockito.Mockito.verify(mapper,org.mockito.Mockito.never()).deductStockAtomically(1001L,101L,1);
+    }
+
+    @Test
     void catalogChangesMustNotRepriceNovemberOrMoveItsSales() {
         LocalDate start = LocalDate.of(2026, 11, 1);
         LocalDate end = start.plusMonths(1).minusDays(1);

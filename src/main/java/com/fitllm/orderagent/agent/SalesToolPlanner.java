@@ -37,7 +37,7 @@ final class SalesToolPlanner {
         this.guard = guard;
     }
 
-    String choose(String question, MetricQuery a, MetricQuery b, List<Attempt> trace) {
+    String choose(String question, MetricQuery a, MetricQuery b, boolean explain, List<Attempt> trace) {
         String from = YearMonth.from(a.start()).toString(), to = YearMonth.from(b.start()).toString();
         var messages = new ArrayList<ObjectNode>();
         messages.add(message("system", "只调用一个最适合用户问题的工具。按时间先后填写月份。"
@@ -53,10 +53,12 @@ final class SalesToolPlanner {
             String name = single ? function.path("name").asText() : "";
             boolean known = COMPARE.equals(name) || EXPLAIN.equals(name);
             boolean valid = known && valid(function.path("arguments").asText(), from, to, a.excludeDeleted());
-            String feedback = !known ? "请只选择一个提供的工具。" : valid ? "通过" :
+            boolean matches = (explain ? EXPLAIN : COMPARE).equals(name);
+            String feedback = !known ? "请只选择一个提供的工具。" : !matches ?
+                    (explain ? "用户要求分析商品贡献，请使用 explain_sales。" : "用户仅要求对比金额，请使用 compare_sales。") : valid ? "通过" :
                     "参数不符合范围，请检查 from、to 的先后顺序与 excludeDeleted 布尔值，不得增加其他字段。";
             trace.add(new Attempt(known ? name : "invalid", valid, feedback));
-            if (valid) return name;
+            if (valid && matches) return name;
             if (single && known) {
                 messages.add(reply);
                 messages.add(message("tool", feedback).put("tool_call_id", calls.get(0).get("id").asText()));

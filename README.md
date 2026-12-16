@@ -1,5 +1,9 @@
 # OrderChatBI — 商户运营分析与 AI 受控问数平台
 
+**已有 MySQL 库开启 Redis 前**，请在订单库执行一次 [增量建表脚本](src/main/resources/sql/migrate-stats-invalidation.sql)，授予应用账号该表 SELECT、INSERT、UPDATE 权限。不要对已有数据库重跑初始化脚本。详见[故障恢复与模型评测](docs/recovery-and-live.md)。
+
+最新实测见[工程验证与面试材料](docs/engineering.md)。Windows 本地演示可使用 `pwsh -File scripts/start-demo.ps1` 启动 Compose，需 Docker Desktop。默认 Maven 启动仍用 H2。
+
 基于 **Java 17 + Spring Boot 3 + MyBatis + JSqlParser + LangChain4j** 构建的多租户商户订单运营分析与受控 AI 问数平台，涵盖读写交易闭环、服务端鉴权、AST 级 SQL 安全改写、数据库只读账号隔离、有界并发缓存、全链路预算控制与可观测审计面板。
 
 ---
@@ -127,7 +131,7 @@ mvn.cmd test '-Dtest=SalesPlannerTest'
 5. **为什么缓存用 LRU，而日配额账本用「跨日清理 + 满额 fail-closed」？**
    - 缓存与演示令牌被 LRU 淘汰后只影响命中率或重新登录，属于性能优化语义；但日配额账本如果用 LRU 淘汰当日活跃商户，会导致该商户当日配额归零，构成绕过配额的安全后门。因此配额账本严格按业务日（`Asia/Shanghai`）切日清理历史数据，当日达到上限时 fail-closed 拒绝新商户而非淘汰已有账本。
 6. **已知边界与诚实声明（主动留白，避免过度承诺）**
-   - **单 JVM 范围**：`ChatBiConversationService`、`StatsCacheService`、`AuthTokenService` 与 `AgentBudgetGuard` 当前均为单 JVM 进程内实现；多副本集群需分别平滑替换为 Redis 缓存、Redis/JWT 分布式认证与 Redis + Lua 原子配额预占。
+   - 统计缓存可以切换为 Redis。会话、登录令牌、SingleFlight 请求合并和预算账本仍在单 JVM 内维护。
    - **单次预占与超额边界**：`MeteredChatLanguageModel` 每次调用 `doChat` 保守预占 **`4,000` tokens**（偏保守安全上界；注：DeepSeek 10 题回归集观测到的 `3,764` tokens 是**整轮**含 1~2 次交互的合计最大值，并非单次调用分布，n=10 样本不作为严格统计学 P95）。并发准入受预占硬约束，末笔在途误差受控于 `max(0, actual - reserved)` 并在 `settle` 记录告警计数。
    - **15 秒单请求预算的生效阶段**：`maxRequestTimeMs = 15000` 当前在 `@Tool` 执行阶段检查；若远端大模型单次 HTTP 阻塞，由底层 `timeout-seconds: 30` 兜底（未做异步线程硬中断）。
    - **表级白名单 vs 列级脱敏**：`SqlSecurityGuard` 目前将访问权限锁死到“当前授权租户 + 3 张业务白名单表”，尚未实现列级白名单或 `member_username` 等 PII 字段自动脱敏，属于金融合规场景的下一步演进项。
@@ -157,7 +161,9 @@ mvn spring-boot:run
 ```
 启动后访问 `http://localhost:8080` 即可使用 ChatBI 控制台。
 
-### 3. 切换至真实 MySQL 8 与十万级索引基准实验
+### 3. 历史 MySQL 8 单次实验
+
+以下为旧版四列索引实验记录。新库已追加 pay_amount，推荐运行 `pwsh -File scripts/isolated-mysql.ps1`。旧脚本包含清表操作，切勿连接已有数据库。
 1. 仅在可重建的空白演示库使用 `src/main/resources/sql/init-mysql.sql`，脚本会删除原表。账号创建语句只是注释示例，需另行配置 `order_app` 与 `nl2sql_reader`。当前商品表使用 `pms_product.name`，订单明细使用 `oms_order_item.product_name`。旧库如使用不同列名，应先备份并单独迁移，切勿重新运行初始化脚本。
 2. 在 `application.yml` 中将 `spring.profiles.active` 设为 `mysql`，通过环境变量注入 `DB_APP_PASSWORD` 与 `DB_RO_PASSWORD`；
 3. 可在本地隔离库运行 `scripts/run_mysql_benchmark.ps1 -RootPassword <pwd> -AppPassword <pwd> -ReadOnlyPassword <pwd> -ConfirmTruncate` 复现索引计划对比（环境：MySQL 8.0.46，`oms_order` 共 **100,000 条**订单，10 个商户、全年 365 天分布，查询商户 1001 2026 年 11 月未删除待发货订单，命中 127 条）：

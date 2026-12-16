@@ -39,10 +39,10 @@ class OrderLoadTest {
               MOD(i DIV 13,20)=0,DATE_ADD('2026-01-01',INTERVAL MOD(i*7919,31536000) SECOND) FROM nums
             """);
         assertEquals(100000,db.queryForObject("SELECT COUNT(*) FROM oms_order",Integer.class));
-        db.execute("CREATE INDEX idx_cover ON oms_order(merchant_id,delete_status,status,create_time,pay_amount)");
+        db.execute("CREATE INDEX idx_original ON oms_order(merchant_id,delete_status,status,create_time)");
         db.execute("ANALYZE TABLE oms_order");
         Map<String,Object> expected = null;
-        for (String index : List.of("USE INDEX ()","FORCE INDEX (idx_order_merchant_del_status_time)","FORCE INDEX (idx_cover)")) {
+        for (String index : List.of("USE INDEX ()","FORCE INDEX (idx_original)","FORCE INDEX (idx_order_merchant_del_status_time)", "")) {
             String query="SELECT COUNT(*) n,SUM(pay_amount) amount FROM oms_order "+index+
                     " WHERE merchant_id=1001 AND delete_status=0 AND status=1 AND create_time>='2026-11-01' AND create_time<'2026-12-01'";
             var row=db.queryForMap(query);
@@ -61,6 +61,13 @@ class OrderLoadTest {
         }
         race(5001,false);
         race(5002,true);
+        if ("true".equalsIgnoreCase(System.getenv("CACHE_STATS_REDIS_ENABLED"))) {
+            assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM stats_invalidation WHERE merchant_id IN (5001,5002)",Integer.class));
+            for(int i=0;i<100 && db.queryForObject("SELECT SUM(pending) FROM stats_invalidation",Integer.class)>0;i++)
+                Thread.sleep(100);
+            assertEquals(0,db.queryForObject("SELECT SUM(pending) FROM stats_invalidation",Integer.class));
+            report.add("Redis enabled: 2 merchant tickets committed, 0 pending after background delivery");
+        }
         Files.write(Path.of("target/mysql-results.txt"),report);
     }
 
@@ -76,7 +83,7 @@ class OrderLoadTest {
                     start.await();
                     MerchantContextHolder.setContext(id,"load");
                     try {
-                        var r=orders.createOrder(new OrderWriteService.CreateOrderCommand(key,id,1,"buyer",null));
+                        var r=orders.createOrder(new OrderWriteService.CreateOrderCommand(key,id,repeat?12:1,"buyer",null));
                         return r.idempotentReplay()?"replay":"created";
                     } catch(ConflictException e){
                         if(!repeat) throw e;
@@ -93,9 +100,9 @@ class OrderLoadTest {
             int n=repeat?1:12;
             assertEquals(n,results.get("created"));
             assertEquals(n,db.queryForObject("SELECT COUNT(*) FROM oms_order WHERE merchant_id=?",Integer.class,id));
-            assertEquals(n,db.queryForObject("SELECT SUM(product_quantity) FROM oms_order_item WHERE merchant_id=?",Integer.class,id));
-            assertEquals(12-n,db.queryForObject("SELECT stock FROM pms_product WHERE id=?",Integer.class,id));
-            report.add("16 workers 100 requests repeat="+repeat+" "+results+" stock="+(12-n));
+            assertEquals(12,db.queryForObject("SELECT SUM(product_quantity) FROM oms_order_item WHERE merchant_id=?",Integer.class,id));
+            assertEquals(0,db.queryForObject("SELECT stock FROM pms_product WHERE id=?",Integer.class,id));
+            report.add("16 workers 100 requests repeat="+repeat+" qty="+(repeat?12:1)+" "+results+" stock=0");
         } finally {pool.shutdownNow();}
     }
 }

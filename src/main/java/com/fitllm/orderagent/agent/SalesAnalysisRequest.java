@@ -46,8 +46,8 @@ record SalesAnalysisRequest(MetricQuery earlier, MetricQuery later) {
             months.add(YearMonth.of(year, month));
         }
         String rest = matcher.replaceAll("");
-        boolean include = rest.contains("含已删除") || rest.contains("算上已删除");
-        rest = rest.replaceFirst("(?:包含|含|算上|排除)已删除(?:的)?(?:订单)?", "");
+        boolean include = !ChatBiAgentService.excludeDeleted(rest);
+        rest = ChatBiAgentService.DELETED.matcher(rest).replaceFirst("");
         if (!WORDS.matcher(rest).replaceAll("").isEmpty()) return null;
         if (months.isEmpty()) {
             if (text.contains("已删除") || !validPair(previous, last)) return null;

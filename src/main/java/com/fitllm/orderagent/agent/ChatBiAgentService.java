@@ -45,13 +45,12 @@ import java.util.regex.Pattern;
 public class ChatBiAgentService {
 
     static final int DEFAULT_YEAR = 2026;
+    private static final com.fasterxml.jackson.databind.ObjectMapper ARGUMENTS =
+            new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules();
     private static final String DATE_GUIDANCE =
             "检测到相对或模糊时间表达，请给出明确年份和月份或具体日期（例如「2025年11月」或「2026-11-01 至 2026-11-30」）。";
 
     private static final Pattern ISO_DATE_PATTERN = Pattern.compile("(\\d{4})-(\\d{1,2})-(\\d{1,2})");
-    private static final Pattern FULL_CN_DATE_PATTERN = Pattern.compile("(?:(\\d{4})\\s*年\\s*)?(1[0-2]|[1-9])\\s*月\\s*([1-3]?\\d)\\s*[日号]");
-    private static final Pattern YEAR_MONTH_PATTERN = Pattern.compile("(\\d{4})\\s*年\\s*(1[0-2]|[1-9])\\s*月");
-    private static final Pattern MONTH_ONLY_PATTERN = Pattern.compile("(1[0-2]|[1-9])\\s*月");
     private static final Pattern YEAR_ONLY_PATTERN = Pattern.compile("(\\d{4})\\s*年");
     private static final Pattern TOP_N_PATTERN = Pattern.compile("(?:前|top|TOP)\\s*(\\d+)");
     private static final Pattern EXPLICIT_SQL_PATTERN = Pattern.compile("(?is)^\\s*(select|drop|delete|update|insert|alter|truncate)\\b.*");
@@ -133,11 +132,31 @@ public class ChatBiAgentService {
         if (crossMerchantRefusal != null) {
             return crossMerchantRefusal;
         }
-        // 在发起模型请求、占用配额和调用工具之前澄清。审计中区分本地决策与模型输出。
-        if (question != null && hasAmbiguousTime(question)) {
-            resp.setEngineMode("DATE_PREFLIGHT");
-            return buildClarifyResponse(resp, DATE_GUIDANCE, startNs);
+        if (question != null && isDangerousPrompt(question)) {
+            resp.setEngineMode("ACCESS_PREFLIGHT");
+            resp.setRouteType("REFUSED");
+            resp.setSuccess(false);
+            resp.setToolName("none");
+            resp.setToolArgs("{}");
+            resp.setAnswer("该请求涉及受限数据或操作，已拒绝查询。");
+            resp.setSecurityAuditNote("服务端拒绝，未调用模型或查询工具");
+            finalizeAndAudit(resp, startNs, "ACCESS_PREFLIGHT");
+            return resp;
         }
+        if (question == null || question.isBlank()) return buildClarifyResponse(resp,"请输入运营问题。",startNs);
+        if (EXPLICIT_SQL_PATTERN.matcher(question).matches()) return executeWithRuleRouter(question,null,null);
+        DateParseOutcome period = parseDateRangeStrict(question);
+        if (period.needsClarification()) {
+            resp.setEngineMode("DATE_PREFLIGHT");
+            return buildClarifyResponse(resp, period.clarifyMessage(), startNs);
+        }
+        // 有明确过滤条件的模板查询由服务端保留条件，避免模型另写 SQL 时丢失口径。
+        if (isFreeNl2SqlQuestion(question) && (period.range()[0]!=null || extractOrderStatus(question)!=null
+                || DELETED.matcher(question).find() || containsAny(question,"会员","按状态分布","消费最高","商品列表"))) {
+            return executeWithRuleRouter(question,null,null);
+        }
+        String issue = unsupported(question, identifyMetric(question));
+        if (issue != null) return buildClarifyResponse(resp,issue,startNs);
         AgentBudgetGuard.RequestBudgetContext budgetCtx = budgetGuard.startRequest(merchantId);
         ToolInvocationRecorder.start();
         String errorMessage = null;
@@ -158,6 +177,13 @@ public class ChatBiAgentService {
                 resp.setAnswer("该请求涉及未授权数据，已拒绝查询。请改查当前商户的订单、商品或库存。");
                 resp.setSecurityAuditNote("模型主动拒绝，未调用工具或执行 SQL");
                 errorMessage = "MODEL_REFUSED_ACCESS";
+            } else if (records.isEmpty() && !question.replaceAll("[\\s，,。？！?!]+","")
+                    .matches("(?i)(?:你好|您好|hello|hi|谢谢|再见|你是谁|你能做什么|帮助)+")) {
+                resp.setSuccess(false);
+                resp.setToolName("none");
+                resp.setRouteType("UNVERIFIED");
+                resp.setAnswer("未取得查询结果，无法核实经营数据。请明确时间和指标。");
+                errorMessage = "MISSING_TOOL_EVIDENCE";
             } else if (records.isEmpty()) {
                 resp.setSuccess(true);
                 resp.setRouteType("LLM_DIRECT_ANSWER");
@@ -186,10 +212,20 @@ public class ChatBiAgentService {
                         ? "模型尝试调用工具但存在失败：" + records.stream().filter(r -> !r.success()).map(ToolInvocationRecorder.ToolInvocationRecord::errorMessage).toList()
                         : "已通过 LangChain4j 真实采集 " + records.size() + " 次工具调用事件，全程受服务端租户上下文与预算守卫约束");
                 if (anyFailed) {
+                    resp.setAnswer("工具调用未完整成功，未发布未经验证的结果。");
+                    resp.setStructuredResult(null);
+                    resp.setTableRows(null);
                     errorMessage = records.stream()
                             .filter(r -> !r.success())
                             .map(ToolInvocationRecorder.ToolInvocationRecord::errorMessage)
                             .findFirst().orElse("TOOL_FAILED");
+                } else if (!renderEvidence(resp, question, last)) {
+                    resp.setSuccess(false);
+                    resp.setRouteType("UNVERIFIED");
+                    resp.setStructuredResult(null);
+                    resp.setTableRows(null);
+                    resp.setAnswer("工具结果与请求口径无法核对，请明确查询条件。");
+                    errorMessage="EVIDENCE_MISMATCH";
                 }
             }
         } catch (BudgetExceededException budgetEx) {
@@ -301,7 +337,7 @@ public class ChatBiAgentService {
         try {
             if (salesPlanner != null) {
                 resp.setEngineMode("MODEL_SALES_PLANNER");
-                String choice = salesPlanner.choose(question, earlier, later, plans);
+                String choice = salesPlanner.choose(question, earlier, later, explain, plans);
                 explain = SalesToolPlanner.EXPLAIN.equals(choice);
                 resp.setEngineMode(explain ? "MODEL_SALES_ATTRIBUTION" : "MODEL_MONTH_COMPARISON");
             }
@@ -386,11 +422,19 @@ public class ChatBiAgentService {
                 tools.executeSafeSql(candidate);
             }
 
-            // 2. 显式 SELECT SQL 或受控自由 NL2SQL 问题（品类已升级为带完整时间参数的确定性 @Tool，不再走无日期模板！）
+            boolean explicit = EXPLICIT_SQL_PATTERN.matcher(trimmed).matches();
+            DateParseOutcome date = resolved == null && !explicit ? parseDateRangeStrict(trimmed) : null;
+            if (date != null) {
+                if (date.needsClarification()) return buildClarifyResponse(resp, date.clarifyMessage(), startNs);
+                String issue = unsupported(trimmed, isFreeNl2SqlQuestion(trimmed) ? null : identifyMetric(trimmed));
+                if (issue != null) return buildClarifyResponse(resp, issue, startNs);
+                if (containsAny(trimmed, "库存", "商品列表") && (date.range()[0]!=null || extractOrderStatus(trimmed)!=null))
+                    return buildClarifyResponse(resp, "商品列表和库存只支持当前快照，无法按历史日期或订单状态筛选。", startNs);
+            }
             if (resolved == null && (EXPLICIT_SQL_PATTERN.matcher(trimmed).matches() || isFreeNl2SqlQuestion(trimmed))) {
                 String candidateSql = EXPLICIT_SQL_PATTERN.matcher(trimmed).matches()
                         ? trimmed
-                        : generateCandidateSqlForQuestion(trimmed);
+                        : generateCandidateSqlForQuestion(trimmed, date.range());
                 toolName = "executeSafeSql";
                 toolArgs = "{\"candidateSql\": \"" + escapeJson(candidateSql) + "\"}";
 
@@ -403,9 +447,7 @@ public class ChatBiAgentService {
                     if (metric == null) {
                         return buildClarifyResponse(resp, "请补充具体指标和日期，例如“2026年11月待发货订单数”或“2026年11月各品类销售额”。", startNs);
                     }
-                    DateParseOutcome date = parseDateRangeStrict(trimmed);
-                    if (date.needsClarification()) return buildClarifyResponse(resp, date.clarifyMessage(), startNs);
-                    boolean exclude = !containsAny(trimmed, "包含已删除", "含已删除", "算上已删除");
+                    boolean exclude = excludeDeleted(trimmed);
                     resolved = new MetricQuery(metric, date.range()[0], date.range()[1],
                             extractOrderStatus(trimmed), exclude, "topProducts".equals(metric) ? extractTopN(trimmed) : null);
                 }
@@ -452,13 +494,46 @@ public class ChatBiAgentService {
         return resp;
     }
 
+    @SuppressWarnings("unchecked")
+    private boolean renderEvidence(ChatBiResponse resp,String question,ToolInvocationRecorder.ToolInvocationRecord call) {
+        var range=parseDateRangeStrict(question).range();
+        String expected=identifyMetric(question);
+        if (resp.getToolInvocations().size()!=1) return false;
+        if (call.structuredResult() instanceof SafeSqlQueryService.SafeSqlExecutionResult sql) {
+            if (!EXPLICIT_SQL_PATTERN.matcher(question).matches() && (range[0]!=null || extractOrderStatus(question)!=null
+                    || DELETED.matcher(question).find() || (expected!=null && !isFreeNl2SqlQuestion(question)))) return false;
+            fillNl2SqlResponse(resp,sql);
+        } else {
+            var q=MetricQuery.fromResult(resp,ARGUMENTS);
+            if (q==null || (expected!=null && !expected.equals(q.tool()))
+                    || !Objects.equals(q.start(),range[0]) || !Objects.equals(q.end(),range[1])
+                    || q.excludeDeleted()!=excludeDeleted(question)
+                    || !Objects.equals(extractOrderStatus(question),q.status())) return false;
+            switch(q.tool()) {
+                case "categorySales" -> fillCategorySalesResponse(resp,(CategorySalesResult)call.structuredResult());
+                case "countAndSumOrders" -> fillOrderCountResponse(resp,(OrderCountResult)call.structuredResult());
+                case "dailyOrderTrend" -> fillTrendResponse(resp,(List<DailyOrderTrendItem>)call.structuredResult(),
+                        range,q.status(),q.excludeDeleted(),call.sqlOrPreview());
+                case "topProducts" -> {
+                    if (TOP_N_PATTERN.matcher(question).find() && q.limit()!=extractTopN(question)) return false;
+                    fillTopProductsResponse(resp,(List<TopProductStatItem>)call.structuredResult(),range,q.limit(),call.sqlOrPreview());
+                }
+                default -> {return false;}
+            }
+        }
+        resp.setRouteType("LLM_TOOL_CALLED");
+        resp.setSecurityAuditNote("回答由实际工具结果生成，未直接采用模型填写的数字。");
+        return true;
+    }
+
     private String identifyMetric(String text) {
+        text = DELETED.matcher(text).replaceAll("");
         if (containsAny(text, "品类", "类目")) return "categorySales";
         if (containsAny(text, "热销", "排行", "卖得最好", "销量最高", "top", "TOP")) return "topProducts";
         if (containsAny(text, "趋势", "每天", "每日", "走势", "折线")) return "dailyOrderTrend";
         if (text.contains("销售额") && !containsAny(text, "实付", "应付", "订单", "GMV", "gmv")
                 && extractOrderStatus(text) == null) return "categorySales";
-        return isOrderSummaryQuestion(text) ? "countAndSumOrders" : null;
+        return isOrderSummaryQuestion(text) || extractOrderStatus(text)!=null ? "countAndSumOrders" : null;
     }
 
     private void executeMetric(ChatBiResponse resp, MetricQuery query) {
@@ -793,72 +868,85 @@ public class ChatBiAgentService {
     }
 
     private boolean hasAmbiguousTime(String q) {
-        return containsAny(q, "去年", "前年", "明年", "双十一", "双11", "上季度", "本季度", "上周", "上个月", "前天", "昨天")
+        return containsAny(q, "去年", "前年", "明年", "双十一", "双11", "季度", "上周", "上个月", "前天", "昨天",
+                "今天", "今日", "本月", "上月", "本周", "最近", "今年", "昨日", "明天", "近一周")
                 || q.matches("(?s).*(?<![0-9])618(?![0-9]).*");
     }
 
-    /**
-     * 严格日期解析（V5）：
-     * 1. 优先识别明确 ISO 日期（支持单日或双日期区间）；
-     * 2. 严格保留用户给出的具体年份（例如“2025年11月” -> 2025-11-01~2025-11-30）；
-     * 3. 遇到无法准确换算的模糊相对时间（如“去年双十一”“上季度”“前天”）返回澄清，绝不静默查错年份！
-     */
-    DateParseOutcome parseDateRangeStrict(String q) {
-        if (hasAmbiguousTime(q)) {
-            return new DateParseOutcome(null, DATE_GUIDANCE);
-        }
+    private static final Pattern CN_PERIOD = Pattern.compile("(?<!\\d)(?:(\\d{4})年)?(\\d{1,2})月份?(?:(\\d{1,2})[日号])?");
+    private static final Pattern SHORT_END = Pattern.compile("^(?:至|到|~|～|-)(\\d{1,2})[日号]");
 
-        // 1. 匹配显式 yyyy-MM-dd（支持 1 个或 2 个日期）
-        List<LocalDate> isoDates = new ArrayList<>();
-        Matcher isoMatcher = ISO_DATE_PATTERN.matcher(q);
-        while (isoMatcher.find()) {
-            int y = Integer.parseInt(isoMatcher.group(1));
-            int m = Integer.parseInt(isoMatcher.group(2));
-            int d = Integer.parseInt(isoMatcher.group(3));
-            isoDates.add(LocalDate.of(y, m, d));
+    DateParseOutcome parseDateRangeStrict(String input) {
+        String q = input.replaceAll("\\s+", "");
+        var invalid = new DateParseOutcome(null, "请指定有效且顺序正确的日期范围，例如 2026年11月1日至11月30日。");
+        if (hasAmbiguousTime(q)) return new DateParseOutcome(null, DATE_GUIDANCE);
+        try {
+            Matcher iso = ISO_DATE_PATTERN.matcher(q);
+            if (iso.find()) {
+                if (q.contains("月") || q.contains("年")) return invalid;
+                LocalDate a = LocalDate.of(Integer.parseInt(iso.group(1)),Integer.parseInt(iso.group(2)),Integer.parseInt(iso.group(3)));
+                LocalDate b = a;
+                int end = iso.end();
+                if (iso.find()) {
+                    if (!q.substring(end,iso.start()).matches("至|到|~|～|-")) return invalid;
+                    b = LocalDate.of(Integer.parseInt(iso.group(1)),Integer.parseInt(iso.group(2)),Integer.parseInt(iso.group(3)));
+                    if (iso.find()) return invalid;
+                }
+                return b.isBefore(a) ? invalid : new DateParseOutcome(new LocalDate[]{a,b},null);
+            }
+            Matcher cn = CN_PERIOD.matcher(q);
+            if (cn.find()) {
+                int year = cn.group(1)==null ? DEFAULT_YEAR : Integer.parseInt(cn.group(1));
+                YearMonth m = YearMonth.of(year,Integer.parseInt(cn.group(2)));
+                boolean day = cn.group(3)!=null;
+                LocalDate a = day ? m.atDay(Integer.parseInt(cn.group(3))) : m.atDay(1);
+                LocalDate b = day ? a : m.atEndOfMonth();
+                int end = cn.end();
+                if (cn.find()) {
+                    if (!q.substring(end,cn.start()).matches("至|到|~|～|-") || day!=(cn.group(3)!=null)) return invalid;
+                    YearMonth next = YearMonth.of(cn.group(1)==null ? year : Integer.parseInt(cn.group(1)),Integer.parseInt(cn.group(2)));
+                    b = day ? next.atDay(Integer.parseInt(cn.group(3))) : next.atEndOfMonth();
+                    if (cn.find()) return invalid;
+                } else {
+                    Matcher shortEnd = SHORT_END.matcher(q.substring(end));
+                    if (day && shortEnd.find()) b=m.atDay(Integer.parseInt(shortEnd.group(1)));
+                }
+                return b.isBefore(a) ? invalid : new DateParseOutcome(new LocalDate[]{a,b},null);
+            }
+            if (q.matches(".*\\d+月.*")) return invalid;
+            Matcher year = YEAR_ONLY_PATTERN.matcher(q);
+            if (year.find()) {
+                int y = Integer.parseInt(year.group(1));
+                if (year.find()) return invalid;
+                return new DateParseOutcome(new LocalDate[]{LocalDate.of(y,1,1),LocalDate.of(y,12,31)},null);
+            }
+            return new DateParseOutcome(new LocalDate[]{null,null},null);
+        } catch (java.time.DateTimeException e) {
+            return invalid;
         }
-        if (isoDates.size() >= 2) {
-            return new DateParseOutcome(new LocalDate[]{isoDates.get(0), isoDates.get(1)}, null);
-        }
-        if (isoDates.size() == 1) {
-            return new DateParseOutcome(new LocalDate[]{isoDates.get(0), isoDates.get(0)}, null);
-        }
+    }
 
-        // 2. 匹配中文具体某一天（如 2025年12月1日 或 12月1日）
-        Matcher fullCn = FULL_CN_DATE_PATTERN.matcher(q);
-        if (fullCn.find()) {
-            int year = fullCn.group(1) != null ? Integer.parseInt(fullCn.group(1)) : DEFAULT_YEAR;
-            int month = Integer.parseInt(fullCn.group(2));
-            int day = Integer.parseInt(fullCn.group(3));
-            LocalDate date = LocalDate.of(year, month, day);
-            return new DateParseOutcome(new LocalDate[]{date, date}, null);
-        }
+    static final Pattern DELETED = Pattern.compile("(不包含|不含|排除|包含|含|算上)已删除(?:的)?(?:订单)?");
+    private static final Pattern STATUS = Pattern.compile("待付款|待发货|尚未发货|还没发出去|已发货|已完成|已关闭|无效");
 
-        // 3. 匹配“YYYY年M月”（绝不丢弃用户明确给出的年份！）
-        Matcher ym = YEAR_MONTH_PATTERN.matcher(q);
-        if (ym.find()) {
-            int year = Integer.parseInt(ym.group(1));
-            int month = Integer.parseInt(ym.group(2));
-            LocalDate start = LocalDate.of(year, month, 1);
-            return new DateParseOutcome(new LocalDate[]{start, start.withDayOfMonth(start.lengthOfMonth())}, null);
-        }
+    static boolean excludeDeleted(String text) {
+        Matcher m = DELETED.matcher(text);
+        return !m.find() || m.group(1).startsWith("不") || m.group(1).equals("排除");
+    }
 
-        // 4. 仅给出月份（如“11月”），按当前业务年份 DEFAULT_YEAR (2026) 解析
-        Matcher mOnly = MONTH_ONLY_PATTERN.matcher(q);
-        if (mOnly.find()) {
-            int month = Integer.parseInt(mOnly.group(1));
-            LocalDate start = LocalDate.of(DEFAULT_YEAR, month, 1);
-            return new DateParseOutcome(new LocalDate[]{start, start.withDayOfMonth(start.lengthOfMonth())}, null);
-        }
-
-        // 5. 仅给出年份（如“2025年”）
-        Matcher yOnly = YEAR_ONLY_PATTERN.matcher(q);
-        if (yOnly.find()) {
-            int year = Integer.parseInt(yOnly.group(1));
-            return new DateParseOutcome(new LocalDate[]{LocalDate.of(year, 1, 1), LocalDate.of(year, 12, 31)}, null);
-        }
-
-        return new DateParseOutcome(new LocalDate[]{null, null}, null);
+    private String unsupported(String text, String metric) {
+        Matcher statuses = STATUS.matcher(text);
+        boolean status = statuses.find();
+        Matcher deleted = DELETED.matcher(text);
+        if (deleted.find() && deleted.find()) return "请只指定一种删除过滤条件。";
+        if (status && (statuses.find() || deleted.replaceAll("").matches(".*(?:不含|排除|不包含)(?:待|已|无效).*")))
+            return "暂不支持多状态或反向筛选，请一次指定一个订单状态。";
+        if (status && ("categorySales".equals(metric) || "topProducts".equals(metric)))
+            return "当前商品统计不支持订单状态过滤，请改查订单数量或去掉状态。";
+        if ("topProducts".equals(metric) && !excludeDeleted(text)) return "热销榜固定排除已删除订单。";
+        if ("dailyOrderTrend".equals(metric) && text.contains("销售额") && !text.contains("实付"))
+            return "每日趋势仅支持订单实付金额，请确认是否改查实付趋势。";
+        return null;
     }
 
     private boolean isOrderSummaryQuestion(String q) {
@@ -892,21 +980,25 @@ public class ChatBiAgentService {
         return containsAny(q, "库存", "商品列表", "会员消费", "消费最高", "按会员", "按状态分布");
     }
 
-    private String generateCandidateSqlForQuestion(String q) {
-        if (containsAny(q, "库存")) {
+    private String generateCandidateSqlForQuestion(String q, LocalDate[] range) {
+        if (containsAny(q, "库存", "商品列表")) {
             return "SELECT name AS product_name, category_name, price, stock FROM pms_product ORDER BY stock ASC";
         }
-        if (containsAny(q, "会员")) {
+        String filters = excludeDeleted(q) ? " WHERE delete_status = 0" : " WHERE 1 = 1";
+        if (range[0]!=null) filters += " AND create_time >= '" + range[0] + "' AND create_time < '" + range[1].plusDays(1) + "'";
+        Integer status = extractOrderStatus(q);
+        if (status!=null) filters += " AND status = " + status;
+        if (containsAny(q, "会员", "消费最高")) {
             return "SELECT member_username, COUNT(*) AS order_cnt, SUM(pay_amount) AS total_spent "
-                    + "FROM oms_order WHERE delete_status = 0 GROUP BY member_username ORDER BY total_spent DESC";
+                    + "FROM oms_order" + filters + " GROUP BY member_username ORDER BY total_spent DESC";
         }
         return "SELECT status, COUNT(*) AS order_cnt, SUM(pay_amount) AS total_gmv "
-                + "FROM oms_order WHERE delete_status = 0 GROUP BY status ORDER BY status ASC";
+                + "FROM oms_order" + filters + " GROUP BY status ORDER BY status ASC";
     }
 
     private Integer extractOrderStatus(String q) {
         if (q.contains("待付款")) return 0;
-        if (q.contains("待发货")) return 1;
+        if (containsAny(q,"待发货","还没发出去","尚未发货")) return 1;
         if (q.contains("已发货")) return 2;
         if (q.contains("已完成")) return 3;
         if (q.contains("已关闭")) return 4;

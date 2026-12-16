@@ -1,0 +1,46 @@
+name: order-agent-demo
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?run scripts/start-demo.ps1}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:?missing app password}
+      DB_RO_PASSWORD: ${DB_RO_PASSWORD:?missing reader password}
+    volumes:
+      - orders:/var/lib/mysql
+      - ./src/main/resources/sql/init-mysql.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./src/main/resources/sql/data-h2.sql:/seed/orders.sql:ro
+      - ./scripts/demo-init.sh:/docker-entrypoint-initdb.d/02-demo.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$DB_APP_PASSWORD mysql -h127.0.0.1 -uorder_app order_agent -e 'SELECT 1 FROM oms_order LIMIT 1'"]
+      interval: 5s
+      timeout: 4s
+      retries: 35
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--maxmemory", "96mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+  app:
+    build: .
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: mysql
+      SPRING_DATASOURCE_URL: &url "jdbc:mysql://mysql:3306/order_agent?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai"
+      SPRING_READONLY_DATASOURCE_URL: *url
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD}
+      DB_RO_PASSWORD: ${DB_RO_PASSWORD}
+      SECURITY_AUTH_DEMOAUTHENABLED: "true"
+      CACHE_STATS_REDIS_ENABLED: "true"
+      CACHE_STATS_REDIS_URI: redis://redis:6379
+      MYBATIS_CONFIGURATION_LOGIMPL: org.apache.ibatis.logging.nologging.NoLoggingImpl
+volumes:
+  orders: {}

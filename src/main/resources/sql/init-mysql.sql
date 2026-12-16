@@ -10,6 +10,12 @@ DROP TABLE IF EXISTS oms_order_item;
 DROP TABLE IF EXISTS oms_order;
 DROP TABLE IF EXISTS pms_product;
 
+CREATE TABLE IF NOT EXISTS stats_invalidation (
+    merchant_id BIGINT NOT NULL PRIMARY KEY,
+    ticket VARCHAR(36) NOT NULL,
+    pending INT NOT NULL
+);
+
 CREATE TABLE pms_product (
     id            BIGINT         NOT NULL AUTO_INCREMENT COMMENT '商品ID',
     merchant_id   BIGINT         NOT NULL COMMENT '商户租户ID',
@@ -35,7 +41,7 @@ CREATE TABLE oms_order (
     PRIMARY KEY (id),
     UNIQUE KEY uk_order_sn (order_sn),
     UNIQUE KEY uk_order_merchant_idempotency (merchant_id, idempotency_key),
-    KEY idx_order_merchant_del_status_time (merchant_id, delete_status, status, create_time),
+    KEY idx_order_merchant_del_status_time (merchant_id, delete_status, status, create_time, pay_amount),
     KEY idx_order_merchant_del_time (merchant_id, delete_status, create_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单表';
 

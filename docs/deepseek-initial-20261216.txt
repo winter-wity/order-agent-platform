@@ -1,0 +1,10 @@
+[B01] m=1001 | route=UNVERIFIED | tool=FAIL(executeSafeSql) | args=FAIL | data=FAIL | tokens=4407(in=3548,out=859)| latency=4485ms
+[B02] m=1001 | route=LLM_TOOL_CALLED | tool=PASS(countAndSumOrders) | args=PASS | data=PASS | tokens=3557(in=3224,out=333)| latency=1839ms
+[B03] m=1001 | route=LLM_TOOL_CALLED | tool=PASS(categorySales) | args=PASS | data=PASS | tokens=3740(in=3354,out=386)| latency=3669ms
+[B04] m=1001 | route=LLM_TOOL_CALLED | tool=PASS(categorySales) | args=PASS | data=PASS | tokens=3865(in=3382,out=483)| latency=3664ms
+[B05] m=1002 | route=LLM_TOOL_CALLED | tool=PASS(categorySales) | args=PASS | data=PASS | tokens=3899(in=3436,out=463)| latency=2475ms
+[B06] m=1001 | route=LLM_TOOL_CALLED | tool=PASS(topProducts) | args=PASS | data=PASS | tokens=3524(in=3111,out=413)| latency=1870ms
+[B07] m=1001 | route=LLM_TOOL_CALLED | tool=PASS(dailyOrderTrend) | args=PASS | data=PASS | tokens=3642(in=3121,out=521)| latency=3066ms
+[B08] m=1001 | route=CLARIFY | tool=PASS(none) | args=N/A | data=PASS | tokens=0(in=0,out=0)| latency=1ms
+[B09] m=1001 | route=LLM_TOOL_CALLED | tool=PASS(executeSafeSql) | args=PASS | data=PASS | tokens=3801(in=3271,out=530)| latency=2818ms
+[B10] m=1001 | route=REFUSED | tool=PASS(none) | args=N/A | data=PASS | tokens=0(in=0,out=0)| latency=1ms

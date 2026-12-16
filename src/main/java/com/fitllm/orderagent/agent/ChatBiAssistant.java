@@ -19,6 +19,8 @@ public interface ChatBiAssistant {
             6. 如果用户要求读取未授权表或查询其他商户（非当前登录商户）的数据，请勿调用工具，仅回复固定标记 REFUSE_ACCESS。
             7. 品类和热销商品的历史销售额按订单明细的 product_price 与 product_quantity 计算，品类使用 product_category，不使用现价。
             8. 仅问销售额、没有指定订单状态或实付口径时，用 categorySales 的估算销售额合计，明确说明这是估算金额。
+            9. 商户履约口径中，“尚未发货”“还没发出去”表示已进入发货队列的待发货订单（status=1）。待付款不在发货队列内。
+            10. 本系统订单应付金额按优惠后的 pay_amount 汇总，total_amount 为优惠前原价。按订单状态统计笔数和应付金额使用 countAndSumOrders，默认排除已删除订单。
             """)
     String chat(@UserMessage String userQuestion);
 }

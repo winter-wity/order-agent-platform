@@ -56,8 +56,8 @@ public class OrderWriteService {
      * 创建待发货订单（status = 1）：
      * 1. 强校验参数（含用户名长度上限 64）与服务端授权 merchantId；
      * 2. 先查幂等键（配合数据库 uk_order_merchant_idempotency 唯一索引双保险防重，并发冲突返回 409 Conflict）；
-     * 3. 原子条件扣减库存（stock >= quantity 防并发超卖）；
-     * 4. 写入订单（useGeneratedKeys 直接回填主键，零额外回查）与订单明细（异常自动回滚库存）；
+     * 3. 插入订单占用幂等键，取回生成的主键；
+     * 4. 条件扣减库存并写入明细，任一步失败都会回滚整个事务；
      * 5. 注册 afterCommit 回调：仅在数据库事务真正提交后才精准失效当前商户统计缓存！
      */
     @Transactional(rollbackFor = Exception.class)
@@ -85,17 +85,13 @@ public class OrderWriteService {
             throw new IllegalArgumentException("商品不存在或不属于当前商户：productId=" + cmd.productId());
         }
 
-        int updated = orderWriteMapper.deductStockAtomically(merchantId, cmd.productId(), cmd.quantity());
-        if (updated != 1) {
-            throw new IllegalArgumentException("商品库存不足，无法下单：productId=" + cmd.productId());
-        }
 
         BigDecimal unitPrice = product.getPrice();
         String productName = product.getName();
         String categoryName = product.getCategoryName();
         BigDecimal totalAmount = unitPrice.multiply(BigDecimal.valueOf(cmd.quantity()));
         LocalDateTime orderTime = (cmd.createTime() != null ? cmd.createTime() : LocalDateTime.now()).withNano(0);
-        String orderSn = "ORD" + orderTime.format(SN_FMT) + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        String orderSn = "ORD" + orderTime.format(SN_FMT) + UUID.randomUUID().toString().replace("-", "");
 
         OmsOrder newOrder = new OmsOrder();
         newOrder.setMerchantId(merchantId);
@@ -108,22 +104,32 @@ public class OrderWriteService {
         newOrder.setDeleteStatus(0);
         newOrder.setCreateTime(orderTime);
 
+        // 在扣库存前争取幂等键，库存不足或明细失败时由同一事务回滚占位订单。
         try {
-            orderWriteMapper.insertOrder(newOrder);
+            if (orderWriteMapper.insertOrder(newOrder) != 1) throw new IllegalStateException("订单写入失败");
         } catch (DuplicateKeyException dupEx) {
-            // 极端并发下唯一索引兜底：抛 409 Conflict 并回滚本次库存扣减，调用方重试即可读到幂等结果
-            throw new ConflictException("检测到并发重复下单请求（幂等键冲突），请稍后重试：" + idemKey, dupEx);
+            String detail = String.valueOf(dupEx.getMostSpecificCause().getMessage()).toLowerCase(java.util.Locale.ROOT);
+            String reason = detail.contains("uk_order_merchant_idempotency") ? "幂等键冲突"
+                    : detail.contains("uk_order_sn") ? "订单编号冲突" : "订单唯一约束冲突";
+            throw new ConflictException(reason + "，请使用原幂等键重试", dupEx);
         }
 
         if (newOrder.getId() == null) {
             throw new IllegalStateException("订单写入后未返回生成主键");
         }
 
-        orderWriteMapper.insertOrderItem(
+        if (orderWriteMapper.deductStockAtomically(merchantId, cmd.productId(), cmd.quantity()) != 1) {
+            throw new IllegalArgumentException("商品库存不足，无法下单：productId=" + cmd.productId());
+        }
+        if (orderWriteMapper.insertOrderItem(
                 newOrder.getId(), merchantId, cmd.productId(),
-                productName, categoryName, unitPrice, cmd.quantity());
+                productName, categoryName, unitPrice, cmd.quantity()) != 1) {
+            throw new IllegalStateException("订单明细写入失败");
+        }
 
         // 缓存一致性关键细节：在事务真正提交之后（afterCommit）才精准失效当前商户缓存！
+        // 与订单同事务登记，防止提交后进程退出导致失效通知丢失。
+        statsCacheService.recordOrderChange(merchantId);
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override

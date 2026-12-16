@@ -180,7 +180,7 @@ class V5ReviewVerificationTest {
                 .build();
         ScriptedLangChain4jModel toolCallingModel = new ScriptedLangChain4jModel(
                 AiMessage.from(toolReq),
-                AiMessage.from("根据后端工具查询结果，2026年11月共有 3 笔待发货订单，pay_amount 汇总为 877.00 元。")
+                AiMessage.from("共有 9999 笔待发货订单。")
         );
 
         ChatBiResponse toolResp = chatBiAgentService.askWithChatModel("帮我查2026年11月待发货订单数", toolCallingModel);
@@ -191,6 +191,16 @@ class V5ReviewVerificationTest {
         assertEquals(1, toolResp.getToolInvocations().size());
         assertTrue(toolResp.getToolInvocations().get(0).success());
         assertTrue(toolResp.getAnswer().contains("3 笔"));
+        assertFalse(toolResp.getAnswer().contains("9999"));
+        var missing = chatBiAgentService.askWithChatModel("11月待发货订单数",
+                new ScriptedLangChain4jModel(AiMessage.from("有9999笔")));
+        var mismatch = chatBiAgentService.askWithChatModel("11月已完成订单数",
+                new ScriptedLangChain4jModel(AiMessage.from(toolReq),AiMessage.from("有9999笔")));
+        for (var invalid : List.of(missing, mismatch)) {
+            assertFalse(invalid.isSuccess());
+            assertEquals("UNVERIFIED",invalid.getRouteType());
+            assertFalse(invalid.getAnswer().contains("9999"));
+        }
         assertTrue(toolCallingModel.lastRequestContains("877.00"), "工具查出的真实数据库结果应回传给大模型");
 
         // 场景 B：模型未调任何工具直接嘴上回复 -> 诚实标记 LLM_DIRECT_ANSWER（绝不伪标为 TOOL！）

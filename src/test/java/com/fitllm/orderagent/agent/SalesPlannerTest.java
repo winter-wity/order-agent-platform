@@ -55,10 +55,14 @@ class SalesPlannerTest {
         assertEquals("MODEL_SALES_ATTRIBUTION",r.getEngineMode());
     }
 
-    @Test void choiceDrivesExecution() {
+    @Test void wrongToolCannotSilentlyReplaceAttribution() {
         var r = service((m,d)->reply("compare_sales",VALID)).ask("2026年11月销售额环比分析",null);
-        assertEquals("MODEL_MONTH_COMPARISON",r.getEngineMode());
-        assertEquals(2,r.getToolInvocations().size());
+        assertFalse(r.isSuccess());
+        assertTrue(r.getToolInvocations().isEmpty());
+        var fixed = service((m,d)->reply(m.size()==2?"compare_sales":"explain_sales",VALID))
+                .ask("2026年11月销售额环比分析",null);
+        assertEquals("MODEL_SALES_ATTRIBUTION",fixed.getEngineMode());
+        assertEquals(4,fixed.getToolInvocations().size());
     }
 
     @Test void noReadAfterRejectedPlans() {

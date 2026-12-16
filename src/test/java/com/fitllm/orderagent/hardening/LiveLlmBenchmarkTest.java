@@ -198,7 +198,7 @@ class LiveLlmBenchmarkTest {
                     if (outcome.toolPassed() && outcome.argsPassed()) argsOk++;
                     if (outcome.dataPassed()) dataOk++;
                 }
-                if ("DATE_PREFLIGHT".equals(resp.getEngineMode())) {
+                if ("DATE_PREFLIGHT".equals(resp.getEngineMode()) || "ACCESS_PREFLIGHT".equals(resp.getEngineMode())) {
                     preflight++;
                 } else {
                     tokenSamples.add(resp.getTotalTokens());
@@ -215,7 +215,7 @@ class LiveLlmBenchmarkTest {
                 System.out.println("   args=" + resp.getToolArgs());
                 if (!outcome.allPassed()) {
                     System.out.println("   -> 错例诊断 | " + outcome.failureDetail());
-                    System.out.println("   -> 模型原文 | " + resp.getAnswer());
+                    System.out.println("   -> 服务端最终回答 | " + resp.getAnswer());
                     if (resp.getExecutedSql() != null) {
                         System.out.println("   -> SQL预览  | " + resp.getExecutedSql());
                     }
@@ -239,7 +239,7 @@ class LiveLlmBenchmarkTest {
 
         System.out.printf("业务题（%d 题）：工具选对率=%.1f%% (%d/%d) | 工具与参数均正确=%.1f%% (%d/%d) | 结构化结果通过率=%.1f%% (%d/%d)%n",
                 n, toolRate * 100, toolOk, n, argRate * 100, argsOk, n, dataRate * 100, dataOk, n);
-        System.out.printf("日期预检=%d，模型路径=%d，未通过决策题=%s%n", preflight, tokenSamples.size(), failedDecisions);
+        System.out.printf("本地预检=%d，模型路径=%d，未通过决策题=%s%n", preflight, tokenSamples.size(), failedDecisions);
         System.out.printf("模型路径：Token P50=%d / Max=%d | Latency P50=%dms / Max=%dms%n",
                 p50Tokens, maxTokens, p50Latency, maxLatency);
         System.out.println("========================================================================\n");

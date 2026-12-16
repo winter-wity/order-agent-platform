@@ -1,0 +1,1 @@
+rule selection=40/40 firstCorrectCall=40/40 completed=40/40 clarify=10/10

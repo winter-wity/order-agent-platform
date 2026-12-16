@@ -3,6 +3,12 @@ DROP TABLE IF EXISTS ai_tool_call_log;
 DROP TABLE IF EXISTS oms_order_item;
 DROP TABLE IF EXISTS oms_order;
 DROP TABLE IF EXISTS pms_product;
+DROP TABLE IF EXISTS stats_invalidation;
+CREATE TABLE IF NOT EXISTS stats_invalidation (
+    merchant_id BIGINT NOT NULL PRIMARY KEY,
+    ticket VARCHAR(36) NOT NULL,
+    pending INT NOT NULL
+);
 
 -- 1. 商品表（对齐 mall pms_product.name + merchant_id 多租户隔离 + 默认值兼容）
 CREATE TABLE pms_product (
@@ -27,6 +33,7 @@ CREATE TABLE oms_order (
     status          INT            NOT NULL,
     delete_status   INT            NOT NULL DEFAULT 0,
     create_time     DATETIME       NOT NULL,
+    CONSTRAINT uk_order_sn UNIQUE (order_sn),
     CONSTRAINT uk_order_merchant_idempotency UNIQUE (merchant_id, idempotency_key)
 );
 CREATE INDEX idx_order_merchant_del_status_time ON oms_order (merchant_id, delete_status, status, create_time);

@@ -35,6 +35,10 @@ public class StatsCacheService {
     private final ConcurrentHashMap<String, CompletableFuture<Object>> inFlight = new ConcurrentHashMap<>();
     // 只协调缓存发布与失效。数据库查询和等待 Future 都在锁外。
     private final Object publicationLock = new Object();
+    private RedisStatsStore redis;
+
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void enableRedis(RedisStatsStore store) { this.redis = store; }
 
     private final AtomicLong hitCount = new AtomicLong(0);
     private final AtomicLong missCount = new AtomicLong(0);
@@ -47,6 +51,14 @@ public class StatsCacheService {
 
     @SuppressWarnings("unchecked")
     public <T> CacheFetchResult<T> getOrLoad(String key, Supplier<T> dbLoader, boolean isEmptyCheck) {
+        if (redis != null) {
+            key = redis.versioned(key);
+            if (key == null) {
+                missCount.incrementAndGet();
+                dbLoadCount.incrementAndGet();
+                return new CacheFetchResult<>(dbLoader.get(), false);
+            }
+        }
         T fastHit = getIfPresent(key);
         if (fastHit != null) {
             hitCount.incrementAndGet();
@@ -78,7 +90,9 @@ public class StatsCacheService {
             T loaded = dbLoader.get();
             if (loaded != null) {
                 long ttl = isEmptyCheck ? EMPTY_TTL_MS : DEFAULT_TTL_MS;
-                synchronized (publicationLock) {
+                if (redis != null) {
+                    redis.put(key, loaded, ttl);
+                } else synchronized (publicationLock) {
                     // 失效操作会摘除旧 Future。旧读者可以完成，但不能覆盖更新后的数据。
                     if (inFlight.get(key) == myFuture) {
                         cacheStore.put(key, loaded, ttl);
@@ -112,7 +126,7 @@ public class StatsCacheService {
 
     @SuppressWarnings("unchecked")
     private <T> T getIfPresent(String key) {
-        return (T) cacheStore.get(key);
+        return (T) (redis == null ? cacheStore.get(key) : redis.get(key));
     }
 
     /** 主动清理全部已过期条目，释放内存 */
@@ -120,7 +134,12 @@ public class StatsCacheService {
         return cacheStore.purgeExpired();
     }
 
+    public void recordOrderChange(long merchantId) {
+        if (redis != null) redis.recordChange(merchantId);
+    }
+
     public void evictByMerchant(long merchantId) {
+        if (redis != null) redis.invalidate(merchantId);
         String prefix = "stats:m:" + merchantId + ":";
         synchronized (publicationLock) {
             cacheStore.removeIfKey(k -> k.startsWith(prefix));
@@ -129,6 +148,7 @@ public class StatsCacheService {
     }
 
     public void clearAll() {
+        if (redis != null) redis.invalidate(null);
         synchronized (publicationLock) {
             cacheStore.clear();
             inFlight.clear();
@@ -153,6 +173,9 @@ public class StatsCacheService {
         long total = hits + misses;
         double rate = total == 0 ? 0.0 : Math.round((hits * 1000.0) / total) / 10.0;
         Map<String, Object> map = new LinkedHashMap<>();
+        map.put("backend", redis == null ? "LOCAL" : "REDIS");
+        map.put("redisErrors", redis == null ? 0L : redis.failures());
+        map.put("invalidationPending", redis != null && redis.invalidationPending());
         map.put("cachedKeys", currentSize());
         map.put("maxEntries", getMaxEntries());
         map.put("singleFlightMode", SINGLE_FLIGHT_MODE);
