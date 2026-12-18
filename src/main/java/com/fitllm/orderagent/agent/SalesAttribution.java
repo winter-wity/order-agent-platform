@@ -35,18 +35,26 @@ final class SalesAttribution {
         }
     }
 
-    void run(ChatBiResponse response, MetricQuery earlier, MetricQuery later) {
-        CategorySalesResult base = summary(earlier);
-        CategorySalesResult current = summary(later);
+    void expand(ChatBiResponse response, MetricQuery earlier, MetricQuery later,
+                CategorySalesResult base, CategorySalesResult current, SalesPlan plan) {
         var change = ChatBiAgentService.SalesChange.of(earlier, later, base, current);
         var before = products(change.from(), earlier.excludeDeleted(), base);
         var after = products(change.to(), later.excludeDeleted(), current);
         Report report = decompose(change, before, after);
+        AnalysisTrace.step("校验","商品数量和金额已与两个月的汇总对账");
+        if (plan.dropAbove()!=null) {
+            var selected = report.products().stream().filter(p->p.productId()!=null && p.delta().signum()<0)
+                    .limit(plan.top()).toList();
+            report = new Report(change,report.grossDecrease(),report.grossIncrease(),report.productCount(),selected);
+        }
         ChatBiAgentService.renderComparison(response, change, earlier.excludeDeleted(), base, current);
         render(response, report);
+        if (plan.dropAbove()!=null) {
+            response.setAnswer(response.getAnswer()+" 降幅超过 "+plan.dropAbove()+"%，只列出拖累最大的前 "+plan.top()+" 款，合计按全量商品计算。");
+        }
     }
 
-    private CategorySalesResult summary(MetricQuery query) {
+    CategorySalesResult summary(MetricQuery query) {
         return read(() -> tools.categorySales(query.start().toString(), query.end().toString(), query.excludeDeleted()));
     }
 
@@ -57,6 +65,7 @@ final class SalesAttribution {
         } catch (TransientDataAccessException e) {
             if (retried) throw e;
             retried = true;
+            AnalysisTrace.step("重试","临时读取失败，重试一次");
             return action.get();
         }
     }

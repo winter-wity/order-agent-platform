@@ -24,7 +24,7 @@ public class ToolCallLogService {
         if (log.getCreateTime() == null) {
             log.setCreateTime(LocalDateTime.now());
         }
-        if (log.getAttemptCount() == null || log.getAttemptCount() < 1) {
+        if (log.getAttemptCount() == null || log.getAttemptCount() < 0) {
             log.setAttemptCount(1);
         }
         if (log.getCacheHit() == null) {

@@ -1,5 +1,7 @@
 # OrderChatBI — 商户运营分析与 AI 受控问数平台
 
+**演示入口** · [Agent 架构与验收](docs/Agent架构与验收.md) · [200 条离线用例与面试复盘](docs/Agent验收报告.md) · [简历一段话](docs/ChatBI简历与模拟面试.md)
+
 **已有 MySQL 库开启 Redis 前**，请在订单库执行一次 [增量建表脚本](src/main/resources/sql/migrate-stats-invalidation.sql)，授予应用账号该表 SELECT、INSERT、UPDATE 权限。不要对已有数据库重跑初始化脚本。详见[故障恢复与模型评测](docs/recovery-and-live.md)。
 
 最新实测见[工程验证与面试材料](docs/engineering.md)。Windows 本地演示可使用 `pwsh -File scripts/start-demo.ps1` 启动 Compose，需 Docker Desktop。默认 Maven 启动仍用 H2。
@@ -121,8 +123,8 @@ mvn.cmd test '-Dtest=SalesPlannerTest'
 
 1. **为什么采用「确定性 `@Tool` + AST 受控 NL2SQL」混合路由，而不是纯模板或纯 LLM？**
    - 高频核心运营指标（订单数、实付金额、日趋势、品类销售额）口径敏感、复用率高，通过参数化 `@Tool` 固定 SQL，仍需验证工具选择和入参；长尾探索型查询（如按库存排序、零销量商品排查）走 `executeSafeSql` 兜底，但通过 JSqlParser AST 改写 + 只读数据源限制可访问的表和商户范围。
-2. **为什么没有硬塞 RAG（向量库）？**
-   - 当前表结构仅 3 张核心业务表 + 1 张审计表，Schema 与业务口径规则完全放得进 System Prompt 与 `@Tool` 描述中。在 3 张表上引入向量检索不仅增加额外基础设施复杂度，还会引入召回遗漏噪声；只有当业务表规模扩张到数十张以上时，才值得用 RAG 做表结构初筛。
+2. **指标检索为什么用本地向量？**
+   - 只有 9 张指标卡片，直接用量化 BGE 编码并计算余弦相似度即可。结合 BM25、别名和语义约束，给普通模型问数补充指标定义。销售诊断通过明确的工具契约执行。可用 `--agent.embedding.enabled=false` 切换为词法检索。
 3. **为什么采用 Per-Key `CompletableFuture` 替代早期的 256 槽分段锁？**
    - 分段锁把数据库 IO 包在 `synchronized (stripe)` 里，哈希碰撞到同一槽位的不同 Key 会被慢查询串行阻塞；改用 `ConcurrentHashMap<String, CompletableFuture<Object>>` 后，合并粒度精确到单个 Key，IO 完全在锁外执行，并配合 `finally` 清理在途句柄防止异常泄漏。
 4. **为什么自研拦截器认证，而不是直接引入 Spring Security？**

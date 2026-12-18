@@ -213,6 +213,9 @@
       <div id="followUps" class="follow-ups" style="margin:12px 0 0"></div>
       <details style="margin-top:12px"><summary style="color:var(--muted);font-size:13px;cursor:pointer">更多示例与测试</summary>
       <div class="chips">
+        <span class="chip" onclick="quickAsk('诊断2026年11月销售额环比')">销售变化诊断</span>
+        <span class="chip" onclick="quickAsk('对比2026年10月和11月销售额，如果降幅超过20%再分析前3个商品')">降幅超过 20% 再查商品</span>
+        <span class="chip" onclick="quickAsk('量价拆解怎么算')">量价拆解口径</span>
         <span class="chip" onclick="quickAsk('2026年11月有多少待发货订单？')">11月待发货订单与GMV</span>
         <span class="chip" onclick="quickAsk('11月待发货订单（包含已删除）有多少笔？')">口径对比（含已删除）</span>
         <span class="chip" onclick="quickAsk('给我看11月每天的订单趋势')">11月每日趋势图</span>
@@ -317,6 +320,11 @@
     turns.unshift({q, answer: d.answer || ''});
     turns.length = Math.min(8, turns.length);
     const info = document.getElementById('sessionInfo');
+    if (d.engineMode.endsWith('QUANTITY_MIX') && d.success) {
+      info.textContent = '已按基期均价拆解，可继续核对商品贡献';
+      suggestions(['这两个月哪些商品贡献最大？','如果降幅超过20%再分析前3个商品'], '继续问');
+      return;
+    }
     if (d.engineMode.endsWith('SALES_ATTRIBUTION') && d.success) {
       info.textContent = '已按月核对商品和品类数据';
       suggestions(['变化了多少？', '2026年11月销售额环比分析，包含已删除订单'], '继续问');
@@ -324,7 +332,7 @@
     }
     if (d.engineMode.endsWith('MONTH_COMPARISON') && d.success) {
       info.textContent = '按时间先后对比 · 可继续换月份';
-      suggestions(['这两个月哪些商品贡献最大？', '换成2026年11月', '换成2026年12月'], '继续问');
+      suggestions(['这两个月量价拆解', '这两个月哪些商品贡献最大？', '换成2026年12月'], '继续问');
       return;
     }
     const labels = {categorySales:'品类估算销售额', countAndSumOrders:'订单汇总',
@@ -364,7 +372,31 @@
     authToken = json.data.token;
   }
 
-  async function apiFetch(url, options = {}) {
+  async function readEvents(stream, onStep) {
+    const reader = stream.getReader(), decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      while (true) {
+        const {value, done} = await reader.read();
+        buffer += decoder.decode(value, {stream: !done});
+        const frames = buffer.replace(/\r\n/g, '\n').split('\n\n');
+        buffer = frames.pop();
+        for (const frame of frames) {
+          const [event, data] = frame.split('\n');
+          if (!data?.startsWith('data: ')) continue;
+          const payload = JSON.parse(data.slice(6));
+          if (event === 'event: step') onStep(payload);
+          if (event === 'event: failure') throw new Error(payload.message);
+          if (event === 'event: result') return payload;
+        }
+        if (done) throw new Error('问数连接中断，未收到最终结果');
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+  }
+
+  async function apiFetch(url, options = {}, onStep) {
     const version = accountVersion;
     if (!authToken) {
       await ensureLoggedIn();
@@ -375,7 +407,10 @@
       'X-Merchant-Id': activeMerchantId
     }, options.headers || {});
     const res = await fetch(url, Object.assign({}, options, { headers }));
-    const body = await res.json();
+    const streaming = onStep && res.ok && res.headers.get('content-type')?.includes('text/event-stream');
+    const body = streaming ? await readEvents(res.body, event => {
+      if (version === accountVersion) onStep(event);
+    }) : await res.json();
     if (version !== accountVersion) throw new Error('账号已切换');
     return body;
   }
@@ -418,9 +453,12 @@
     const container = document.getElementById('resultContainer');
     container.innerHTML = '<div class="card">正在路由工具并执行安全校验与查库...</div>';
     try {
-      const json = await apiFetch('/api/chatbi/ask', {
+      const json = await apiFetch('/api/chatbi/ask/stream', {
         method: 'POST',
         body: JSON.stringify({ question: q, conversationId: session })
+      }, step => {
+        if (session === conversationId) container.firstElementChild.textContent =
+          step.seq + ' · ' + step.stage + ' · ' + step.detail;
       });
       if (session !== conversationId) return;
       if (!json.data) throw new Error(json.message || '未能获取查询结果');
@@ -445,7 +483,7 @@
   }
 
   function renderChatBiResult(d) {
-    const routeClass = d.routeType === 'TOOL' ? 'tool' : (d.routeType === 'NL2SQL' ? 'nl2sql' : 'blocked');
+    const routeClass = !d.success ? 'blocked' : (d.routeType === 'NL2SQL' ? 'nl2sql' : 'tool');
     let html = `<div class="card"><h2 class="turn">${escapeHtml(d.question)}</h2>`;
     html += `<div class="meta-line">
       <span class="badge ${routeClass}">路由：${d.routeType}</span>
@@ -478,6 +516,11 @@
       html += renderBarChart(d.tableRows);
     }
 
+    if (d.steps?.length) {
+      html += '<details><summary>执行轨迹 · ' + d.steps.length + ' 步</summary><ol>' +
+        d.steps.map(s => '<li>' + escapeHtml(s.stage) + ' · ' + escapeHtml(s.detail)
+          + ' (' + Number(s.elapsedMs) + ' ms)</li>').join('') + '</ol></details>';
+    }
     if (d.planningAttempts?.length) {
       html += '<ol>' + d.planningAttempts.map(p => '<li>模型选择 ' + escapeHtml(p.tool)
         + ' · ' + escapeHtml(p.feedback) + '</li>').join('') + '</ol>';

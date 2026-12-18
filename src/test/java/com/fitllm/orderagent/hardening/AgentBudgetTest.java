@@ -141,6 +141,24 @@ class AgentBudgetTest {
         assertEquals(70, okResp.getTotalTokens());
     }
 
+    @Test void cancellationDuringToolNeverCallsModelTwice() {
+        var req = ToolExecutionRequest.builder().id("c1").name("countAndSumOrders")
+                .arguments("{\"startDate\":\"2026-11-01\",\"endDate\":\"2026-11-30\",\"status\":1,\"excludeDeleted\":true}").build();
+        var model = new MeteredStubModel(
+                ChatResponse.builder().aiMessage(AiMessage.from(req)).tokenUsage(new TokenUsage(300,50)).build(),
+                ChatResponse.builder().aiMessage(AiMessage.from("unexpected")).build());
+        assertThrows(java.util.concurrent.CancellationException.class, () ->
+                com.fitllm.orderagent.agent.AnalysisTrace.run(event -> {
+                    if ("工具".equals(event.stage())) throw new java.util.concurrent.CancellationException();
+                }, () -> chatBiAgentService.askWithChatModel("查11月待发货",model)));
+        assertEquals(1,model.queue.size());
+        assertNull(agentBudgetGuard.currentContext());
+        var row=toolCallLogService.listRecent(1).get(0);
+        assertEquals("CANCELLED",row.getRouteType());
+        assertEquals(1,row.getAttemptCount());
+        assertEquals(350,row.getTotalTokens());
+    }
+
     static class MeteredStubModel implements ChatLanguageModel {
         private final ArrayDeque<ChatResponse> queue = new ArrayDeque<>();
 

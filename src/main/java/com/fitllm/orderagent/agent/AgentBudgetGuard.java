@@ -274,6 +274,7 @@ public class AgentBudgetGuard {
 
     /** 若当前请求已触发单请求熔断（如工具调用超步数），直接硬中断后续模型交互，不再浪费 Token */
     public void rethrowIfRequestTripped() {
+        AnalysisTrace.checkActive();
         RequestBudgetContext ctx = REQUEST_CTX.get();
         if (ctx != null && ctx.getTrippedException() != null) {
             throw ctx.getTrippedException();
@@ -282,6 +283,7 @@ public class AgentBudgetGuard {
 
     /** 每次工具被调用前检查单请求步数与耗时预算 */
     public void consumeToolCallBudget(String toolName) {
+        AnalysisTrace.checkActive();
         RequestBudgetContext ctx = REQUEST_CTX.get();
         if (ctx == null) {
             return;

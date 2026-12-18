@@ -63,9 +63,11 @@ public final class ToolInvocationRecorder {
     }
 
     public static void record(ToolInvocationRecord record) {
+        AnalysisTrace.checkActive();
         List<ToolInvocationRecord> list = RECORDS.get();
         if (list != null) {
             list.add(record);
+            AnalysisTrace.step("工具",record.toolName()+" · "+(record.success()?"成功":"失败")+" · "+record.latencyMs()+" ms");
         }
     }
 

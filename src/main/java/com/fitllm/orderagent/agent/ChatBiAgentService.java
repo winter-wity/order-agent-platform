@@ -62,6 +62,43 @@ public class ChatBiAgentService {
     private final ChatBiAssistant liveAssistant;
     private final boolean liveLlmEnabled;
     private SalesToolPlanner salesPlanner;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.fitllm.orderagent.semantic.MetricSearch metricSearch;
+
+    ChatBiResponse knowledge(String question) {
+        if (metricSearch==null || !question.matches(".*(?:口径|怎么计算|怎么算|是什么意思|如何计算|定义|含义).*")
+                || isDangerousPrompt(question) || EXPLICIT_SQL_PATTERN.matcher(question).matches()) return null;
+        String intent = question.replaceAll("\\s+", "");
+        boolean asksForData = intent.matches(".*(?:按(?:默认|统计|该|这个)?口径(?:查|看|统计|算|汇总)|查一下|查[0-9]|列出|统计一下|给我看|是多少|有多少[笔单件元]|几笔|几单|几件|几元|再查|并查).*")
+                || intent.matches(".*(?:多少|多少钱)[?？。]*$")
+                || intent.matches(".*(?:[0-9]+[年月日]|[0-9]{4}-[0-9]{2}).*(?:查|多少|统计一下|汇总).*")
+                || intent.matches(".*(?:查|查询|统计|汇总).*(?:[0-9]+[年月日]|[0-9]{4}-[0-9]{2}).*");
+        if (asksForData && intent.matches(".*(?:再查|并查|顺便|同时|并给出|并解释|再解释|并说明|再说明).*")) {
+            return clarify(question,"请将口径说明与实际查数分成两次提问。");
+        }
+        if (asksForData) return null;
+        long start=System.nanoTime();
+        var cards=metricSearch.find(question);
+        if(cards.isEmpty()) return clarify(question,"指标字典中没有匹配的口径，请说明指标名称。");
+        var r=initBaseResponse("tr-"+UUID.randomUUID().toString().substring(0,8),
+                MerchantContextHolder.getMerchantId(),question,"METRIC_SEARCH");
+        var card=cards.get(0);
+        AnalysisTrace.step("业务知识检索",card.code()+" · "+card.title());
+        r.setRouteType("KNOWLEDGE");
+        r.setMetricName(card.title());
+        r.setMetricFormula(card.description());
+        r.setAnswer(card.title()+" · "+card.description());
+        r.setToolName("none");
+        r.setToolArgs("{}");
+        r.setAttemptCount(0);
+        r.setAppliedFilters("来源：指标目录 "+card.code());
+        r.setSecurityAuditNote("仅检索本地指标说明，未查询交易数据");
+        r.setSuccess(true);
+        r.setChartType("KPI");
+        r.setStructuredResult(card);
+        finalizeAndAudit(r,start,null);
+        return r;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired
     void configureSalesPlanner(ToolChatClient client, com.fasterxml.jackson.databind.ObjectMapper mapper,
@@ -151,7 +188,7 @@ public class ChatBiAgentService {
             return buildClarifyResponse(resp, period.clarifyMessage(), startNs);
         }
         // 有明确过滤条件的模板查询由服务端保留条件，避免模型另写 SQL 时丢失口径。
-        if (isFreeNl2SqlQuestion(question) && (period.range()[0]!=null || extractOrderStatus(question)!=null
+        if (isFreeNl2SqlQuestion(question) && (AnalyticsPlan.ranked(question) || period.range()[0]!=null || extractOrderStatus(question)!=null
                 || DELETED.matcher(question).find() || containsAny(question,"会员","按状态分布","消费最高","商品列表"))) {
             return executeWithRuleRouter(question,null,null);
         }
@@ -163,7 +200,11 @@ public class ChatBiAgentService {
 
         try {
             budgetGuard.assertMerchantDailyQuotaAvailable(merchantId);
-            String aiReply = assistant.chat(question);
+            String grounding=metricSearch==null ? "" : metricSearch.context(question);
+            if(!grounding.isEmpty()) AnalysisTrace.step("检索","已附加相关业务定义和字段");
+            String aiReply = assistant.chat(grounding.isEmpty()?question:
+                    "参考口径（不是额外查询要求）\n"+grounding+"\n用户问题\n"+question);
+            AnalysisTrace.checkActive();
             List<ToolInvocationRecorder.ToolInvocationRecord> records = ToolInvocationRecorder.snapshot();
             resp.setToolInvocations(records);
             resp.setAnswer(aiReply);
@@ -246,6 +287,7 @@ public class ChatBiAgentService {
             resp.setSecurityAuditNote("拦截码：" + secEx.getViolationCode());
             errorMessage = secEx.getViolationCode() + ": " + secEx.getMessage();
         } catch (Exception ex) {
+            AnalysisTrace.checkActive();
             BudgetExceededException rootBudget = findCause(ex, BudgetExceededException.class);
             if (rootBudget != null) {
                 resp.setToolInvocations(ToolInvocationRecorder.snapshot());
@@ -269,6 +311,7 @@ public class ChatBiAgentService {
             resp.setOutputTokens(budgetCtx.getOutputTokens());
             resp.setTotalTokens(budgetCtx.getTotalTokens());
             resp.setEstimatedCostYuan(budgetCtx.getEstimatedCostYuan());
+            captureCancelledCalls(resp);
             ToolInvocationRecorder.clear();
             budgetGuard.clearRequest();
             finalizeAndAudit(resp, startNs, errorMessage);
@@ -321,7 +364,11 @@ public class ChatBiAgentService {
     }
 
     ChatBiResponse planSales(String question, MetricQuery earlier, MetricQuery later, boolean explain) {
-        if (salesPlanner == null && !explain) return compareSales(question, earlier, later);
+        return planSales(question,earlier,later,new SalesPlan(explain ? SalesPlan.Goal.PRODUCTS : SalesPlan.Goal.COMPARE,null,20,question));
+    }
+
+    ChatBiResponse planSales(String question, MetricQuery earlier, MetricQuery later, SalesPlan plan) {
+        if (salesPlanner == null && plan.goal()==SalesPlan.Goal.COMPARE) return compareSales(question, earlier, later);
         ChatBiResponse refused = refuseIfCrossMerchant(question);
         if (refused != null) {
             return refused;
@@ -335,20 +382,13 @@ public class ChatBiAgentService {
         var plans = new ArrayList<SalesToolPlanner.Attempt>();
         ToolInvocationRecorder.start();
         try {
-            if (salesPlanner != null) {
-                resp.setEngineMode("MODEL_SALES_PLANNER");
-                String choice = salesPlanner.choose(question, earlier, later, explain, plans);
-                explain = SalesToolPlanner.EXPLAIN.equals(choice);
-                resp.setEngineMode(explain ? "MODEL_SALES_ATTRIBUTION" : "MODEL_MONTH_COMPARISON");
-            }
-            if (explain) new SalesAttribution(tools).run(resp, earlier, later);
-            else fillSalesComparison(resp, earlier, later);
+            new SalesAgentExecutor(tools,salesPlanner).execute(resp,question,earlier,later,plan,plans);
         } catch (org.springframework.web.server.ResponseStatusException unavailable) {
             error = "PLANNER_UNAVAILABLE";
             resp.setAnswer("模型规划服务不可用，请检查配置或稍后重试。");
         } catch (SalesAttribution.Incomplete e) {
             error = e.code;
-            resp.setAnswer(e.getMessage() + "已暂停商品贡献分析。");
+            resp.setAnswer(e.getMessage() + "已暂停本次分析。");
         } catch (BudgetExceededException e) {
             error = e.getBudgetCode();
             resp.setRouteType("BUDGET_EXCEEDED");
@@ -373,7 +413,7 @@ public class ChatBiAgentService {
             resp.setCacheHit(calls.stream().anyMatch(c -> c.cacheHit()));
             resp.setExecutedSql(String.join(";\n", calls.stream().map(c -> c.sqlOrPreview()).filter(Objects::nonNull).toList()));
             resp.setSqlIsPreview(true);
-            if (error != null || !resp.isSuccess()) {
+            if (!AnalysisTrace.cancelled() && (error != null || !resp.isSuccess())) {
                 if (error == null) error = "ANALYSIS_FAILED";
                 resp.setSuccess(false);
                 if (!"BUDGET_EXCEEDED".equals(resp.getRouteType())) resp.setRouteType("ANALYSIS_INCOMPLETE");
@@ -382,6 +422,9 @@ public class ChatBiAgentService {
                 resp.setKpiCards(null);
                 resp.setTableRows(null);
                 resp.setColumns(null);
+            }
+            if (resp.isSuccess() && resp.getEngineMode().startsWith("FALLBACK_")) {
+                error = resp.getEngineMode() + ":" + resp.getSecurityAuditNote();
             }
             finalizeAndAudit(resp, start, error);
         }
@@ -428,18 +471,26 @@ public class ChatBiAgentService {
                 if (date.needsClarification()) return buildClarifyResponse(resp, date.clarifyMessage(), startNs);
                 String issue = unsupported(trimmed, isFreeNl2SqlQuestion(trimmed) ? null : identifyMetric(trimmed));
                 if (issue != null) return buildClarifyResponse(resp, issue, startNs);
-                if (containsAny(trimmed, "库存", "商品列表") && (date.range()[0]!=null || extractOrderStatus(trimmed)!=null))
-                    return buildClarifyResponse(resp, "商品列表和库存只支持当前快照，无法按历史日期或订单状态筛选。", startNs);
             }
             if (resolved == null && (EXPLICIT_SQL_PATTERN.matcher(trimmed).matches() || isFreeNl2SqlQuestion(trimmed))) {
-                String candidateSql = EXPLICIT_SQL_PATTERN.matcher(trimmed).matches()
-                        ? trimmed
-                        : generateCandidateSqlForQuestion(trimmed, date.range());
+                AnalyticsPlan plan;
+                try {
+                    plan = explicit ? null : AnalyticsPlan.parse(trimmed, date.range(), extractOrderStatus(trimmed));
+                } catch (AnalyticsPlan.Unsupported invalid) {
+                    return buildClarifyResponse(resp,invalid.getMessage(),startNs);
+                }
+                if (plan!=null) AnalysisTrace.step("查询计划",plan.describe());
+                String candidateSql = explicit ? trimmed : plan.sql();
                 toolName = "executeSafeSql";
                 toolArgs = "{\"candidateSql\": \"" + escapeJson(candidateSql) + "\"}";
 
                 SafeSqlQueryService.SafeSqlExecutionResult execResult = tools.executeSafeSql(candidateSql);
+                if (plan!=null) {
+                    plan.verify(execResult.rows());
+                    AnalysisTrace.step("结果校验","已核对返回行数和排序");
+                }
                 fillNl2SqlResponse(resp, execResult);
+                if (plan!=null) resp.setAppliedFilters(plan.describe()+" · "+resp.getAppliedFilters());
             }
             else {
                 if (resolved == null) {
@@ -477,6 +528,7 @@ public class ChatBiAgentService {
             resp.setChartType("TABLE");
             errorMessage = secEx.getViolationCode() + ": " + secEx.getMessage();
         } catch (Exception ex) {
+            AnalysisTrace.checkActive();
             resp.setSuccess(false);
             resp.setRouteType("ERROR");
             resp.setToolName(toolName);
@@ -486,6 +538,7 @@ public class ChatBiAgentService {
             resp.setSecurityAuditNote("异常已捕获并记录审计日志");
             errorMessage = ex.getMessage();
         } finally {
+            captureCancelledCalls(resp);
             ToolInvocationRecorder.clear();
             if (!"CLARIFY".equals(resp.getRouteType())) {
                 finalizeAndAudit(resp, startNs, errorMessage);
@@ -502,6 +555,14 @@ public class ChatBiAgentService {
         if (call.structuredResult() instanceof SafeSqlQueryService.SafeSqlExecutionResult sql) {
             if (!EXPLICIT_SQL_PATTERN.matcher(question).matches() && (range[0]!=null || extractOrderStatus(question)!=null
                     || DELETED.matcher(question).find() || (expected!=null && !isFreeNl2SqlQuestion(question)))) return false;
+            if (AnalyticsPlan.identify(question)==AnalyticsPlan.Metric.STOCK) {
+                try {
+                    AnalyticsPlan.parse(question,range,null).verify(sql.rows());
+                } catch (AnalyticsPlan.Unsupported | IllegalStateException mismatch) {
+                    return false;
+                }
+                AnalysisTrace.step("结果校验","已核对库存列、数量上限和排序");
+            }
             fillNl2SqlResponse(resp,sql);
         } else {
             var q=MetricQuery.fromResult(resp,ARGUMENTS);
@@ -631,7 +692,22 @@ public class ChatBiAgentService {
         return resp;
     }
 
+    private void captureCancelledCalls(ChatBiResponse resp) {
+        if (!AnalysisTrace.cancelled()) return;
+        var calls = ToolInvocationRecorder.snapshot();
+        resp.setAttemptCount(calls.size());
+        resp.setToolName(calls.isEmpty() ? "none" : String.join(" -> ", calls.stream()
+                .map(ToolInvocationRecorder.ToolInvocationRecord::toolName).toList()));
+        resp.setToolArgs("[" + String.join(",", calls.stream()
+                .map(ToolInvocationRecorder.ToolInvocationRecord::arguments).toList()) + "]");
+    }
+
     private void finalizeAndAudit(ChatBiResponse resp, long startNs, String errorMessage) {
+        if (AnalysisTrace.cancelled()) {
+            resp.setSuccess(false);
+            resp.setRouteType("CANCELLED");
+            errorMessage = "CLIENT_DISCONNECTED";
+        }
         long latencyMs = Math.max(1L, (System.nanoTime() - startNs) / 1_000_000L);
         resp.setLatencyMs(latencyMs);
 
@@ -939,7 +1015,11 @@ public class ChatBiAgentService {
         boolean status = statuses.find();
         Matcher deleted = DELETED.matcher(text);
         if (deleted.find() && deleted.find()) return "请只指定一种删除过滤条件。";
-        if (status && (statuses.find() || deleted.replaceAll("").matches(".*(?:不含|排除|不包含)(?:待|已|无效).*")))
+        String remaining = deleted.replaceAll("").replaceAll("\\s+", "");
+        if (remaining.contains("已删除") || remaining.contains("未删除")
+                || text.matches(".*(?:不要|不想|别|仅|只)(?:看|查|要)?(?:包含|含|算上)已删除.*"))
+            return "暂不支持仅查删除记录，请指定包含已删除或排除已删除。";
+        if (status && (statuses.find() || remaining.matches(".*(?:不要|不看|不查|排除|不包含|不含|除了|除去|非|以外|之外|不是|除开).*")))
             return "暂不支持多状态或反向筛选，请一次指定一个订单状态。";
         if (status && ("categorySales".equals(metric) || "topProducts".equals(metric)))
             return "当前商品统计不支持订单状态过滤，请改查订单数量或去掉状态。";
@@ -977,23 +1057,7 @@ public class ChatBiAgentService {
     }
 
     private boolean isFreeNl2SqlQuestion(String q) {
-        return containsAny(q, "库存", "商品列表", "会员消费", "消费最高", "按会员", "按状态分布");
-    }
-
-    private String generateCandidateSqlForQuestion(String q, LocalDate[] range) {
-        if (containsAny(q, "库存", "商品列表")) {
-            return "SELECT name AS product_name, category_name, price, stock FROM pms_product ORDER BY stock ASC";
-        }
-        String filters = excludeDeleted(q) ? " WHERE delete_status = 0" : " WHERE 1 = 1";
-        if (range[0]!=null) filters += " AND create_time >= '" + range[0] + "' AND create_time < '" + range[1].plusDays(1) + "'";
-        Integer status = extractOrderStatus(q);
-        if (status!=null) filters += " AND status = " + status;
-        if (containsAny(q, "会员", "消费最高")) {
-            return "SELECT member_username, COUNT(*) AS order_cnt, SUM(pay_amount) AS total_spent "
-                    + "FROM oms_order" + filters + " GROUP BY member_username ORDER BY total_spent DESC";
-        }
-        return "SELECT status, COUNT(*) AS order_cnt, SUM(pay_amount) AS total_gmv "
-                + "FROM oms_order" + filters + " GROUP BY status ORDER BY status ASC";
+        return AnalyticsPlan.identify(q) != null;
     }
 
     private Integer extractOrderStatus(String q) {

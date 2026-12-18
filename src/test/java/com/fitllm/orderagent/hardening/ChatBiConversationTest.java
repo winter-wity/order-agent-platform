@@ -22,6 +22,88 @@ class ChatBiConversationTest {
     @Autowired ObjectMapper json;
     private final String id = UUID.randomUUID().toString();
 
+    @Autowired com.fitllm.orderagent.controller.ChatBiController controller;
+    @Autowired com.fitllm.orderagent.agent.ChatBiConversationService conversations;
+    @Autowired com.fitllm.orderagent.service.ToolCallLogService logs;
+    @Autowired com.fitllm.orderagent.agent.AgentBudgetGuard budgets;
+
+    @Test void realToolDisconnectAndBusySession() throws Exception {
+        com.fitllm.orderagent.security.MerchantContextHolder.setContext(1001,"merchant_1001");
+        try {
+            for (String question : java.util.List.of("2026年11月待发货订单有多少","诊断2026年11月销售额环比","库存最高的前2个商品")) {
+                var response = new org.springframework.mock.web.MockHttpServletResponse() {
+                    final java.io.StringWriter events = new java.io.StringWriter();
+                    final java.io.PrintWriter writer = new java.io.PrintWriter(events) {
+                        @Override public boolean checkError() {
+                            return events.toString().contains("\"stage\":\"工具\"");
+                        }
+                    };
+                    @Override public java.io.PrintWriter getWriter() { return writer; }
+                };
+                controller.stream(new com.fitllm.orderagent.controller.ChatBiController.AskRequest(question,id),response);
+                assertTrue(response.events.toString().contains("\"stage\":\"工具\""));
+                assertFalse(response.events.toString().contains("event: result"));
+                var row = logs.listRecent(1).get(0);
+                assertEquals("CANCELLED",row.getRouteType(),question);
+                assertEquals("CLIENT_DISCONNECTED",row.getErrorMessage());
+                assertEquals(1,row.getAttemptCount());
+                assertNull(budgets.currentContext());
+                assertTrue(com.fitllm.orderagent.agent.ToolInvocationRecorder.snapshot().isEmpty());
+                assertTrue(conversations.ask("2026年11月各品类销售额",id).isSuccess());
+            }
+        } finally {
+            com.fitllm.orderagent.security.MerchantContextHolder.clear();
+        }
+    }
+
+    @Test void sameSessionConflictWithStrictAcceptReturns409() {
+        com.fitllm.orderagent.security.MerchantContextHolder.setContext(1001,"merchant_1001");
+        try {
+            var status = new java.util.concurrent.atomic.AtomicInteger();
+            conversations.ask("客单价怎么算",id,event->{
+                if(event.seq()!=1) return;
+                try {
+                    status.set(mvc.perform(post("/api/chatbi/ask/stream").accept("text/event-stream")
+                            .contentType("application/json").header("Authorization","Bearer token-m1001")
+                            .header("X-Merchant-Id",1001)
+                            .content(json.writeValueAsBytes(Map.of("question","客单价怎么算","conversationId",id))))
+                            .andReturn().getResponse().getStatus());
+                } catch(Exception ex) { throw new AssertionError(ex); }
+                finally { com.fitllm.orderagent.security.MerchantContextHolder.setContext(1001,"merchant_1001"); }
+            });
+            assertEquals(409,status.get());
+        } finally { com.fitllm.orderagent.security.MerchantContextHolder.clear(); }
+    }
+
+    @Test void invalidStreamInputReturnsHttp400BeforeFirstEvent() throws Exception {
+        mvc.perform(post("/api/chatbi/ask").contentType("application/json").content("null")
+                .header("Authorization","Bearer token-m1001").header("X-Merchant-Id",1001))
+                .andExpect(status().isBadRequest());
+        for (String body : java.util.List.of("null","{}","{\"question\":\"q\",\"conversationId\":\"bad id\"}")) {
+            mvc.perform(post("/api/chatbi/ask/stream").accept("text/event-stream").contentType("application/json")
+                    .header("Authorization","Bearer token-m1001").header("X-Merchant-Id",1001)
+                    .content(body)).andExpect(status().isBadRequest());
+        }
+    }
+
+    @Test void streamEndsWithSameOrderedStepsAsResult() throws Exception {
+        var response=mvc.perform(post("/api/chatbi/ask/stream").contentType("application/json")
+                .header("Authorization","Bearer token-m1001").header("X-Merchant-Id",1001)
+                .content(json.writeValueAsBytes(json.createObjectNode().put("question","诊断2026年11月销售额环比"))))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertTrue(response.getContentType().startsWith("text/event-stream"));
+        var events=response.getContentAsString().split("\n\n");
+        assertTrue(events.length>4);
+        assertTrue(events[events.length-1].startsWith("event: result"));
+        var data=json.readTree(events[events.length-1].split("data: ",2)[1]).path("data");
+        assertEquals("QUANTITY_MIX",data.path("engineMode").asText());
+        assertEquals(events.length-1,data.path("steps").size());
+        for(int i=0;i<events.length-1;i++) {
+            assertTrue(events[i].startsWith("event: step"));
+            assertEquals(data.path("steps").get(i),json.readTree(events[i].split("data: ",2)[1]));
+        }
+    }
+
     private JsonNode ask(String token, long merchant, String session, String question) throws Exception {
         var request = json.createObjectNode().put("question", question);
         if (session != null) request.put("conversationId", session);

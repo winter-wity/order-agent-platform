@@ -34,6 +34,7 @@ public class ChatBiController {
     private final StatsCacheService statsCacheService;
     private final AgentBudgetGuard agentBudgetGuard;
     private final boolean evalEndpointEnabled;
+    private final com.fasterxml.jackson.databind.ObjectMapper json;
 
     public ChatBiController(ChatBiConversationService conversations,
                             MetricDefinitionRegistry metricRegistry,
@@ -42,6 +43,7 @@ public class ChatBiController {
                             SafeSqlQueryService safeSqlQueryService,
                             StatsCacheService statsCacheService,
                             AgentBudgetGuard agentBudgetGuard,
+                            com.fasterxml.jackson.databind.ObjectMapper json,
                             @Value("${eval.endpoint.enabled:false}") boolean evalEndpointEnabled) {
         this.conversations = conversations;
         this.metricRegistry = metricRegistry;
@@ -50,6 +52,7 @@ public class ChatBiController {
         this.safeSqlQueryService = safeSqlQueryService;
         this.statsCacheService = statsCacheService;
         this.agentBudgetGuard = agentBudgetGuard;
+        this.json = json;
         this.evalEndpointEnabled = evalEndpointEnabled;
     }
 
@@ -57,8 +60,65 @@ public class ChatBiController {
     public record ExplainRequest(String sql) {}
 
     @PostMapping("/ask")
-    public ApiResponse<ChatBiResponse> ask(@RequestBody AskRequest request) {
+    public ApiResponse<ChatBiResponse> ask(@RequestBody(required=false) AskRequest request) {
+        if (request == null || request.question() == null || request.question().isBlank()) {
+            throw new IllegalArgumentException("请输入运营问题。");
+        }
         return ApiResponse.success(conversations.ask(request.question(), request.conversationId()));
+    }
+
+    // 同一 Servlet 线程流式写入，沿用已认证的租户和预算上下文。
+    @PostMapping(value="/ask/stream", produces="text/event-stream")
+    public void stream(@RequestBody(required=false) AskRequest request, jakarta.servlet.http.HttpServletResponse response)
+            throws java.io.IOException {
+        if (request == null || request.question() == null || request.question().isBlank()) {
+            throw new IllegalArgumentException("请输入运营问题。");
+        }
+        response.setContentType("text/event-stream;charset=UTF-8");
+        response.setHeader("Cache-Control","no-store");
+        response.setHeader("X-Accel-Buffering","no");
+        var writer = response.getWriter();
+        try {
+            try {
+                var result = conversations.ask(request.question(), request.conversationId(),
+                        event -> emit(writer, "step", event));
+                if ("BUDGET_EXCEEDED".equals(result.getRouteType())) {
+                    emit(writer, "failure", Map.of("code", 429, "message", "本次问数超出预算，已停止执行。"));
+                    return;
+                }
+                emit(writer, "result", ApiResponse.success(result));
+            } catch (RuntimeException ex) {
+                if (ex instanceof ClientDisconnected) return;
+                if (!response.isCommitted()) {
+                    response.reset();
+                    throw ex;
+                }
+                if (writer.checkError()) return;
+                int code = ex instanceof com.fitllm.orderagent.common.ConflictException ? 409
+                        : ex instanceof com.fitllm.orderagent.agent.BudgetExceededException ? 429
+                        : ex instanceof IllegalArgumentException ? 400 : 500;
+                String message = switch (code) {
+                    case 400 -> "请核对问题和会话。";
+                    case 409 -> "本会话已有问题在处理中。";
+                    case 429 -> "本次问数超出预算，已停止执行。";
+                    default -> "本次问数未完成，请稍后重试。";
+                };
+                emit(writer, "failure", Map.of("code", code, "message", message));
+            }
+        } catch (ClientDisconnected ignored) {
+            // 写终止事件时客户端也可能恰好断开。
+        }
+    }
+
+    private static final class ClientDisconnected extends java.util.concurrent.CancellationException {}
+
+    private void emit(java.io.PrintWriter out,String name,Object payload) {
+        try {
+            out.print("event: "+name+"\ndata: "+json.writeValueAsString(payload)+"\n\n");
+            if (out.checkError()) throw new ClientDisconnected();
+        } catch(com.fasterxml.jackson.core.JsonProcessingException ex) {
+            throw new IllegalStateException("事件序列化失败",ex);
+        }
     }
 
     @GetMapping("/metrics")

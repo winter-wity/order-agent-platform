@@ -40,6 +40,39 @@ class SalesAttributionTest {
         MerchantContextHolder.clear();
     }
 
+    private ChatBiResponse openDiagnostic() {
+        var guard=new AgentBudgetGuard(5,15000,50000);
+        var agent=new ChatBiAgentService(new OrderAnalyticsTools(db,null,guard),null,logs,guard,false,"","","",5);
+        var json=new com.fasterxml.jackson.databind.ObjectMapper();
+        agent.configureSalesPlanner((m,d)->{
+            var msg=json.createObjectNode().put("role","assistant");
+            msg.putArray("tool_calls").addObject().put("id","1").putObject("function")
+                    .put("name","explain_sales").put("arguments","{\"from\":\"2026-10\",\"to\":\"2026-11\",\"excludeDeleted\":true}");
+            return msg;
+        },json,true);
+        return new ChatBiConversationService(agent,json,10,60000).ask("诊断2026年11月销售额环比",null);
+    }
+
+    @Test void exhaustedDetailReadFallsBackWithoutRepeatingSummary() {
+        when(db.getMonthlyProductSales(oct,true)).thenThrow(new QueryTimeoutException("timeout"));
+        var r=openDiagnostic();
+        assertTrue(r.isSuccess(),r::getAnswer);
+        assertEquals("FALLBACK_QUANTITY_MIX",r.getEngineMode());
+        assertEquals(4,r.getAttemptCount());
+        verify(db,times(2)).getCategorySales(any());
+        verify(db,times(2)).getMonthlyProductSales(oct,true);
+        verify(db,never()).getMonthlyProductSales(nov,true);
+    }
+
+    @Test void mismatchedDetailMayNeverFallBack() {
+        when(db.getMonthlyProductSales(oct,true)).thenReturn(List.of(item(1,11)));
+        var r=openDiagnostic();
+        assertFalse(r.isSuccess());
+        assertNull(r.getStructuredResult());
+        assertNull(r.getTableRows());
+        assertEquals("ANALYSIS_INCOMPLETE",r.getRouteType());
+    }
+
     private ChatBiResponse run(int maxCalls) {
         var guard = new AgentBudgetGuard(maxCalls, 15000, 50000);
         var tools = new OrderAnalyticsTools(db, null, guard);

@@ -60,6 +60,8 @@ public class OrderAnalyticsTools {
                     result.getExecutedSqlPreview(), true, result.isCacheHit(),
                     1, true, elapsedMs(startNs), null, result));
             return result;
+        } catch (java.util.concurrent.CancellationException cancelled) {
+            throw cancelled;
         } catch (RuntimeException ex) {
             ToolInvocationRecorder.record(new ToolInvocationRecorder.ToolInvocationRecord(
                     "countAndSumOrders", args, "OmsOrderMapper.summarizeOrders",
@@ -88,6 +90,8 @@ public class OrderAnalyticsTools {
                     "dailyOrderTrend", args, "OmsOrderMapper.selectDailyTrend",
                     preview, true, false, 1, true, elapsedMs(startNs), null, items));
             return items;
+        } catch (java.util.concurrent.CancellationException cancelled) {
+            throw cancelled;
         } catch (RuntimeException ex) {
             ToolInvocationRecorder.record(new ToolInvocationRecorder.ToolInvocationRecord(
                     "dailyOrderTrend", args, "OmsOrderMapper.selectDailyTrend",
@@ -115,6 +119,8 @@ public class OrderAnalyticsTools {
                     "topProducts", args, "OmsOrderMapper.selectTopProducts",
                     preview, true, false, 1, true, elapsedMs(startNs), null, items));
             return items;
+        } catch (java.util.concurrent.CancellationException cancelled) {
+            throw cancelled;
         } catch (RuntimeException ex) {
             ToolInvocationRecorder.record(new ToolInvocationRecorder.ToolInvocationRecord(
                     "topProducts", args, "OmsOrderMapper.selectTopProducts",
@@ -144,6 +150,8 @@ public class OrderAnalyticsTools {
                     result.getExecutedSqlPreview(), true, result.isCacheHit(),
                     1, true, elapsedMs(startNs), null, result));
             return result;
+        } catch (java.util.concurrent.CancellationException cancelled) {
+            throw cancelled;
         } catch (RuntimeException ex) {
             ToolInvocationRecorder.record(new ToolInvocationRecorder.ToolInvocationRecord(
                     "categorySales", args, "OmsOrderMapper.selectCategorySales",
@@ -168,6 +176,8 @@ public class OrderAnalyticsTools {
                     "executeSafeSql", args, "SafeSqlQueryService(nl2sql_reader)",
                     res.rewrittenSql(), false, false, res.attemptCount(), true, elapsedMs(startNs), null, res));
             return res;
+        } catch (java.util.concurrent.CancellationException cancelled) {
+            throw cancelled;
         } catch (RuntimeException ex) {
             ToolInvocationRecorder.record(new ToolInvocationRecorder.ToolInvocationRecord(
                     "executeSafeSql", args, "SafeSqlQueryService(nl2sql_reader)",
@@ -215,6 +225,8 @@ public class OrderAnalyticsTools {
                     "monthlyProductSales", args, "OmsOrderMapper.selectTopProducts",
                     preview, true, false, 1, true, elapsedMs(startNs), null, rows));
             return rows;
+        } catch (java.util.concurrent.CancellationException cancelled) {
+            throw cancelled;
         } catch (RuntimeException ex) {
             ToolInvocationRecorder.record(new ToolInvocationRecorder.ToolInvocationRecord(
                     "monthlyProductSales", args, "OmsOrderMapper.selectTopProducts",

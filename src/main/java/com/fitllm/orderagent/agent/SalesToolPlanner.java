@@ -38,26 +38,42 @@ final class SalesToolPlanner {
     }
 
     String choose(String question, MetricQuery a, MetricQuery b, boolean explain, List<Attempt> trace) {
+        return choose(question,a,b,explain,trace,null);
+    }
+
+    static final String MIX="quantity_mix";
+    private static final List<Map<String,Object>> DIAGNOSTICS = List.of(
+            tool(MIX,"量价拆解。两个月销量均为正时按基期件单价拆解销量与均价变化。"),
+            tool(EXPLAIN,"商品级核对，分析新增、消失及抵消项，任一月份没有销量时优先使用。"));
+
+    String choose(String question, MetricQuery a, MetricQuery b, boolean explain, List<Attempt> trace,
+                  SalesAgentExecutor.Observation observation) {
+        boolean diagnostic=observation!=null;
         String from = YearMonth.from(a.start()).toString(), to = YearMonth.from(b.start()).toString();
         var messages = new ArrayList<ObjectNode>();
         messages.add(message("system", "只调用一个最适合用户问题的工具。按时间先后填写月份。"
                 + "已确认的范围为 " + from + " 到 " + to + "，excludeDeleted=" + a.excludeDeleted()));
+        if (diagnostic) messages.get(0).put("content",messages.get(0).get("content").asText()
+                +"。已执行汇总查询，请根据汇总结果选择诊断方法。"+observation);
         messages.add(message("user", question));
         for (int round = 0; round < 2; round++) {
             guard.rethrowIfRequestTripped();
             guard.assertMerchantDailyQuotaAvailable(MerchantContextHolder.getMerchantId());
-            var reply = client.nextMessage(List.copyOf(messages), TOOLS);
+            var reply = client.nextMessage(List.copyOf(messages), diagnostic ? DIAGNOSTICS : TOOLS);
             var calls = reply.path("tool_calls");
             boolean single = calls.isArray() && calls.size() == 1 && !calls.path(0).path("id").asText("").isBlank();
             var function = calls.path(0).path("function");
             String name = single ? function.path("name").asText() : "";
-            boolean known = COMPARE.equals(name) || EXPLAIN.equals(name);
+            boolean known = (diagnostic ? MIX : COMPARE).equals(name) || EXPLAIN.equals(name);
             boolean valid = known && valid(function.path("arguments").asText(), from, to, a.excludeDeleted());
-            boolean matches = (explain ? EXPLAIN : COMPARE).equals(name);
-            String feedback = !known ? "请只选择一个提供的工具。" : !matches ?
+            boolean matches = diagnostic ? EXPLAIN.equals(name) || observation.canSplit()
+                    : (explain ? EXPLAIN : COMPARE).equals(name);
+            String feedback = !known ? "请只选择一个提供的工具。" : !matches && diagnostic ?
+                    "存在零销量月份，无法进行量价拆解，请改用 explain_sales。" : !matches ?
                     (explain ? "用户要求分析商品贡献，请使用 explain_sales。" : "用户仅要求对比金额，请使用 compare_sales。") : valid ? "通过" :
                     "参数不符合范围，请检查 from、to 的先后顺序与 excludeDeleted 布尔值，不得增加其他字段。";
             trace.add(new Attempt(known ? name : "invalid", valid, feedback));
+            AnalysisTrace.step(valid && matches ? "模型规划" : "计划驳回",(known ? name : "未知工具")+" · "+feedback);
             if (valid && matches) return name;
             if (single && known) {
                 messages.add(reply);
@@ -76,7 +92,7 @@ final class SalesToolPlanner {
             return n != null && n.isObject() && n.size() == 3 && from.equals(n.path("from").textValue())
                     && to.equals(n.path("to").textValue()) && n.path("excludeDeleted").isBoolean()
                     && n.path("excludeDeleted").booleanValue() == exclude;
-        } catch (JsonProcessingException invalid) {
+        } catch (JsonProcessingException | IllegalArgumentException invalid) {
             return false;
         }
     }

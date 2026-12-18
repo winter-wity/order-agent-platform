@@ -10,6 +10,9 @@ import java.util.Map;
  * SuperSonic 风格 ChatBI 问数统一响应体（V5：透明区分查询预览 vs 真实执行 SQL + 工具调用事件轨迹）。
  */
 public class ChatBiResponse {
+    private List<com.fitllm.orderagent.agent.AnalysisTrace.Event> steps = List.of();
+    public List<com.fitllm.orderagent.agent.AnalysisTrace.Event> getSteps() { return steps; }
+    public void setSteps(List<com.fitllm.orderagent.agent.AnalysisTrace.Event> value) { steps=List.copyOf(value); }
 
     private String traceId;
     private long merchantId;
